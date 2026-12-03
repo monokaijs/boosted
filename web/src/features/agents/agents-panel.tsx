@@ -1,12 +1,9 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api as defaultApi } from '@/lib/api';
-import { useAppStore as defaultUseAppStore } from '@/lib/store';
 import { useBoostedApiClient } from '@/lib/api-context';
 import { AssistantPage } from './components/session/assistant-page';
 import { CreateAgentDialog } from './components/session/create-agent-dialog';
-import { apiClient as defaultApiClient } from './lib/api-client';
 import type { AssistantState } from './types/assistant';
 import type { SessionShellState } from './components/session/session-shell';
 import { assistantSummary, shouldAcceptAssistantState } from './lib/assistant-state';
@@ -14,11 +11,7 @@ import { openProvidersEvent } from './events';
 import './agents.css';
 
 export function AgentsPanel({ selectedId, selectAgent, createAgentOpen, onCreateAgentOpenChange }: { selectedId: string; selectAgent(id: string): void; createAgentOpen: boolean; onCreateAgentOpenChange(open: boolean): void }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const apiClient = host?.apiClient ?? defaultApiClient;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, apiClient, useAppStore, dispatch } = useHostBindings();
   const { profileId } = useBoostedApiClient();
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: ['agents'], queryFn: apiClient.assistant.list, refetchInterval: 5000 });

@@ -23,15 +23,26 @@ export interface MeshHost extends Catalog {
 export type MeshTarget =
   | { kind: "codex" | "agent" | "group" | "task"; id: string }
   | { kind: "project" | "new-chat"; project: Project }
-  | { kind: "open-project" | "create-agent" | "create-group" | "providers" };
+  | { kind: "open-project" | "create-agent" | "create-group" | "integrations" };
 
 interface MeshState {
   hosts: Record<string, MeshHost>;
+  startupErrors: Record<string, string>;
   filter?: string;
   target?: { machineId: string; action: MeshTarget };
 }
 
-export const useMesh = create<MeshState>(() => ({ hosts: {} }));
+export const useMesh = create<MeshState>(() => ({ hosts: {}, startupErrors: {} }));
+
+export function reportStartupError(id: string, message?: string) {
+  useMesh.setState((state) => {
+    if (state.startupErrors[id] === message) return state;
+    const startupErrors = { ...state.startupErrors };
+    if (message) startupErrors[id] = message;
+    else delete startupErrors[id];
+    return { startupErrors };
+  });
+}
 
 export function openOnMachine(machineId: string, action: MeshTarget) {
   const state = useMachineStore.getState();
@@ -45,7 +56,8 @@ export function removeMeshHost(id: string, services: HostServices) {
     if (state.hosts[id]?.services !== services) return state;
     const hosts = { ...state.hosts };
     delete hosts[id];
-    return { hosts, target: state.target?.machineId === id ? undefined : state.target };
+    const filter = useMachineStore.getState().profiles.some((profile) => profile.id === state.filter) ? state.filter : undefined;
+    return { hosts, filter, target: state.target?.machineId === id ? undefined : state.target };
   });
 }
 

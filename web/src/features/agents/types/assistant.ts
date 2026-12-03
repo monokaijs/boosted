@@ -82,7 +82,7 @@ export type AssistantState = {
   error: string | null
 }
 
-export type AssistantSummary = Pick<AssistantState, "id" | "profile" | "status" | "accountId" | "activeExternalSession" | "createdAt" | "updatedAt"> & { lastMessageAt?: string | null }
+export type AssistantSummary = Pick<AssistantState, "id" | "profile" | "status" | "accountId" | "activeExternalSession" | "createdAt" | "updatedAt"> & { lastMessageAt?: string | null; schedules?: Pick<AssistantFollowUp, "id" | "dueAt" | "instructions" | "status">[] }
 export type CreateAssistantRequest = Partial<Pick<AssistantProfile, "name" | "personality">>
 
 export type AssistantMessageRequest = {

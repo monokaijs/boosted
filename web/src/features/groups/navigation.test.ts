@@ -20,6 +20,6 @@ describe('group navigation and notifications', () => {
     expect(notificationEventId({ sequence: 1, topic: 'group.message', data: {} })).toBeUndefined();
     const event = { sequence: 2, topic: 'group.attention', data: { id: 'm', groupId: 'g', senderName: 'Nova', content: 'Need a decision' } };
     const notification = await buildNotificationForEvent(event, { profileId: 'machine' } as BoostedApiClient);
-    expect(notification).toMatchObject({ event: 'agentMessage', title: 'Nova', data: { kind: 'group', id: 'g', url: '/?notification=group&notificationId=g' } });
+    expect(notification).toMatchObject({ event: 'agentMessage', title: 'Nova', data: { kind: 'group', id: 'g', url: '/?notification=group&notificationId=g&machineId=machine' } });
   });
 });

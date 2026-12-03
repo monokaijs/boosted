@@ -1,4 +1,5 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,7 +18,7 @@ import { reconcileTail, retainConcurrentHistory } from '@/lib/history';
 import { useOlderHistory } from '@/hooks/use-older-history';
 import { HistoryLoadingSkeleton } from '@/components/history-loading-skeleton';
 import { conversationQueryOptions } from '@/lib/query-client';
-import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from '@/lib/store';
+import { machinePreferenceKey as defaultMachinePreferenceKey } from '@/lib/store';
 import { useMobileLayout } from '@/hooks/use-mobile-layout';
 import { AttachmentPreviewSplitGuard } from '@/components/attachment-preview-layout';
 import { Button } from '@/components/ui/button';
@@ -58,7 +59,7 @@ function saveCodingPanelWidth(width: number, machinePreferenceKey: typeof defaul
 
 export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerTarget?: HTMLElement | null }) {
   const host = useHostServices();
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { dispatch } = useHostBindings();
   const [chatId, setChatId] = useState<string>();
   const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
   const [codingPanelWidth, setCodingPanelWidth] = useState(() => savedCodingPanelWidth(machinePreferenceKey));
@@ -132,9 +133,7 @@ export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerT
 }
 
 function GroupConversation({ groupId, headerTarget, onOpenChat }: { groupId: string; headerTarget?: HTMLElement | null; onOpenChat(chatId: string): void }) {
-  const host = useHostServices();
-  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { machinePreferenceKey, useAppStore } = useHostBindings();
   const client = useBoostedApiClient();
   const groups = useMemo(() => createGroupsApi(client), [client]);
   const queryClient = useQueryClient();

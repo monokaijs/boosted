@@ -1,10 +1,10 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { useHostServices } from "@/lib/host-context";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, File, FileCode2, Folder, FolderOpen } from "lucide-react";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { api as defaultApi } from "@/lib/api";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { FileEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -35,10 +35,7 @@ function TreeEntry({ source, entry, depth, onSelect, selected }: { source: FileS
 }
 
 export function FilesPanel() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, useAppStore, dispatch } = useHostBindings();
   const taskId = useAppStore((state) => state.selectedTaskId);
   const projectId = useAppStore((state) => state.selectedProjectId);
   const selected = useAppStore((state) => state.openFilePath);

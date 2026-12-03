@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HostContext, useHostServices } from "@/lib/host-context";
 import { ApiClientContext } from "@/lib/api-context";
@@ -10,7 +10,11 @@ export function CatalogObserver() {
   const host = useHostServices()!;
   const queries = useQueryClient();
   const [offline, setOffline] = useState(false);
-  useLiveEvents(setOffline);
+  const connectionChanged = useCallback((down: boolean) => {
+    host.api.setOffline(down);
+    setOffline(down);
+  }, [host]);
+  useLiveEvents(connectionChanged);
   const groupsApi = useMemo(() => createGroupsApi(host.api), [host]);
   const projects = useQuery({ queryKey: ["projects"], queryFn: host.api.projects });
   const chats = useQuery({ queryKey: ["codex-chats", "all"], queryFn: () => host.api.codexChats(""), refetchInterval: 15000 });

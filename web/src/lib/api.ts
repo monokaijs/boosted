@@ -70,8 +70,12 @@ type ApiClientOptions = {
 export function createBoostedApiClient(options: ApiClientOptions) {
   const baseUrl = options.profile.baseUrl.replace(/\/$/, "");
   const activeRequests = new Set<AbortController>();
+  let offline = false;
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    if (offline && init.method && !["GET", "HEAD"].includes(init.method) && path !== "/auth/session") {
+      throw new ApiError(0, "This machine is offline.");
+    }
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
     if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -255,7 +259,7 @@ export function createBoostedApiClient(options: ApiClientOptions) {
     return url.toString();
   }
 
-  return { ...client, webSocket, profileId: options.profile.id, baseUrl };
+  return { ...client, webSocket, profileId: options.profile.id, baseUrl, setOffline: (value: boolean) => { offline = value; } };
 }
 
 export type BoostedApiClient = ReturnType<typeof createBoostedApiClient>;
@@ -300,12 +304,7 @@ export function getActiveApiClient() {
 
 export const api = new Proxy({} as BoostedApiClient, {
   get: (_target, property: keyof BoostedApiClient) => {
-    const value = getActiveApiClient()[property];
-    if (typeof value !== "function") return value;
-    return (...args: unknown[]) => {
-      const current = getActiveApiClient()[property] as (...input: unknown[]) => unknown;
-      return current(...args);
-    };
+    return getActiveApiClient()[property];
   },
 });
 

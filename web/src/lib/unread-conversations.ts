@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { machineScopedKey } from "@/lib/machines";
+import { machineScopedKey, useMachineStore } from "@/lib/machines";
 
 export type ConversationKind = "agent" | "group" | "codex";
 type Receipt = { latest: string; unread: boolean };
@@ -57,4 +57,16 @@ export const useUnreadStore = create<UnreadStore>((set, get) => {
       update(profileId, key, { latest: previous?.latest ?? "", unread: !active });
     },
   };
+});
+
+// A new account on the same saved server starts with its own read history.
+useMachineStore.subscribe((state, previous) => {
+  for (const [id, token] of Object.entries(previous.tokens)) {
+    if (!token || state.tokens[id] === token) continue;
+    useUnreadStore.setState((current) => {
+      const profiles = { ...current.profiles };
+      delete profiles[id];
+      return { profiles, active: current.active?.profileId === id ? undefined : current.active };
+    });
+  }
 });

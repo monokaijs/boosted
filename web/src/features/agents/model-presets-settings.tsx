@@ -1,11 +1,10 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsGroup, SettingsSection, SettingsSelect } from "@/components/settings-primitives";
-import { api as defaultApi } from "@/lib/api";
-import { apiClient as defaultApiClient, type ModelPreset, type ProviderAccountResponse, type ProviderDefinitionResponse, type ProviderModelOption, type ProviderModelPresets } from "./lib/api-client";
+import { type ModelPreset, type ProviderAccountResponse, type ProviderDefinitionResponse, type ProviderModelOption, type ProviderModelPresets } from "./lib/api-client";
 import { useProviderModels } from "./components/session/use-provider-models";
 import { ProviderGlyph } from "./components/session/provider-icons";
 
@@ -21,8 +20,7 @@ function effectivePreset(presets: ProviderModelPresets, providerId: string): Mod
 }
 
 function useCatalog(provider: ProviderDefinitionResponse, accounts: ProviderAccountResponse[]) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
+  const { api } = useHostBindings();
   const account = accounts.find((item) => item.providerId === provider.id && item.status === "CONNECTED") ?? null;
   const { modelOptions, modelsError, refreshModels } = useProviderModels(account, true);
   // Codex ships a local catalog, so its models are listed even before an account is connected.
@@ -56,8 +54,7 @@ function ProviderModelRow({ provider, accounts, preset, disabled, onChange }: { 
 }
 
 export function ModelPresetsSettings({ providers, accounts, readOnly }: { providers: ProviderDefinitionResponse[]; accounts: ProviderAccountResponse[]; readOnly: boolean }) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: ["provider-model-presets"], queryFn: apiClient.modelPresets.read });
   const [draft, setDraft] = useState<ProviderModelPresets>();

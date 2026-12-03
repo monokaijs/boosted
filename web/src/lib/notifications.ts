@@ -36,6 +36,7 @@ export interface PwaNotificationContent {
     kind: "agent" | "group" | "task" | "codex" | "integration";
     id: string;
     url: string;
+    machineId?: string;
   };
 }
 
@@ -154,13 +155,12 @@ export function notificationEventId(event: LiveEvent): NotificationEventId | und
   return undefined;
 }
 
-function notificationUrl(kind: PwaNotificationContent["data"]["kind"], id: string) {
-  if (kind === "integration") return "/";
-  const params = new URLSearchParams({ notification: kind, notificationId: id });
-  return `/?${params}`;
+function notificationTarget(machineId: string, kind: PwaNotificationContent["data"]["kind"], id: string) {
+  const params = new URLSearchParams({ notification: kind, notificationId: id, machineId });
+  return { machineId, kind, id, url: `/?${params}` };
 }
 
-export async function buildNotificationForEvent(event: LiveEvent, api: BoostedApiClient): Promise<PwaNotificationContent | undefined> {
+export async function buildNotificationForEvent(event: LiveEvent, api: BoostedApiClient, chatTitle?: (id: string) => string | undefined): Promise<PwaNotificationContent | undefined> {
   const selectedEvent = notificationEventId(event);
   if (!selectedEvent) return undefined;
   const data = eventData(event);
@@ -169,13 +169,13 @@ export async function buildNotificationForEvent(event: LiveEvent, api: BoostedAp
     if (typeof data.groupId !== "string" || typeof data.content !== "string") return undefined;
     return { event: selectedEvent, title: String(data.senderName ?? "Group"), body: data.content.slice(0, 240),
       tag: "boosted:" + api.profileId + ":group:" + String(data.id ?? data.groupId),
-      data: { kind: "group", id: data.groupId, url: notificationUrl("group", data.groupId) } };
+      data: notificationTarget(api.profileId, "group", data.groupId) };
   }
   if (selectedEvent === "agentMessage") {
     if (typeof data.agentId !== "string" || typeof data.content !== "string") return undefined;
     return { event: selectedEvent, title: String(data.assistantName ?? "Agent"), body: data.content.slice(0, 240),
       tag: `boosted:${api.profileId}:agent:${String(data.messageId ?? data.agentId)}`,
-      data: { kind: "agent", id: data.agentId, url: notificationUrl("agent", data.agentId) } };
+      data: notificationTarget(api.profileId, "agent", data.agentId) };
   }
   if (selectedEvent.startsWith("task")) {
     const taskId = typeof data.taskId === "string" ? data.taskId : undefined;
@@ -192,20 +192,19 @@ export async function buildNotificationForEvent(event: LiveEvent, api: BoostedAp
       title: task.title,
       body,
       tag: `boosted:${api.profileId}:task:${task.id}`,
-      data: { kind: "task", id: task.id, url: notificationUrl("task", task.id) },
+      data: notificationTarget(api.profileId, "task", task.id),
     };
   }
 
   if (selectedEvent === "codexCompleted" || selectedEvent === "codexFailed") {
     const threadId = typeof data.threadId === "string" ? data.threadId : undefined;
     if (!threadId) return undefined;
-    const thread = await api.codexChat(threadId);
     return {
       event: selectedEvent,
-      title: thread.chat.title || "Codex chat",
+      title: chatTitle?.(threadId) || "Codex chat",
       body: selectedEvent === "codexFailed" ? "The Codex chat stopped because of an error." : "The Codex chat finished.",
       tag: `boosted:${api.profileId}:codex:${threadId}`,
-      data: { kind: "codex", id: threadId, url: notificationUrl("codex", threadId) },
+      data: notificationTarget(api.profileId, "codex", threadId),
     };
   }
 
@@ -224,18 +223,18 @@ export async function buildNotificationForEvent(event: LiveEvent, api: BoostedAp
       ? error || `Sync finished with ${failed} failed item${failed === 1 ? "" : "s"}.`
       : `Sync completed${imported > 0 ? ` with ${imported} imported item${imported === 1 ? "" : "s"}` : ""}.`,
     tag: `boosted:${api.profileId}:integration:${integrationId}`,
-    data: { kind: "integration", id: integrationId, url: "/" },
+    data: notificationTarget(api.profileId, "integration", integrationId),
   };
 }
 
-export async function notifyForLiveEvent(event: LiveEvent, api: BoostedApiClient) {
+export async function notifyForLiveEvent(event: LiveEvent, api: BoostedApiClient, chatTitle?: (id: string) => string | undefined) {
   const selectedEvent = notificationEventId(event);
   if (!selectedEvent || notificationPermission() !== "granted") return false;
   const settings = readNotificationSettings(api.profileId);
   if (!settings.enabled || !settings.events.includes(selectedEvent)) return false;
   if (settings.delivery === "background" && document.visibilityState === "visible" && document.hasFocus()) return false;
   try {
-    const content = await buildNotificationForEvent(event, api);
+    const content = await buildNotificationForEvent(event, api, chatTitle);
     return content ? showPwaNotification(content) : false;
   } catch {
     return false;

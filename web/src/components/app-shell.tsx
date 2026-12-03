@@ -1,17 +1,20 @@
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bot, ChevronDown, LogOut, MessagesSquare, Ellipsis, Files, GitBranch, Plus, Settings2, X } from "lucide-react";
 import { openProvidersEvent } from "@/features/agents/events";
 import { AgentAvatar } from "@/features/agents/components/session/agent-avatar";
-import { apiClient as defaultApiClient } from "@/features/agents/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ForcePasswordDialog, NewTaskDialog, OpenProjectDialog } from "@/components/create-dialogs";
 import type { SettingsSectionId } from "@/components/settings-page";
-import { MachineSwitcher } from "@/components/machine-manager";
+import { MachineFilter, UnavailableMachines, CreateTargetDialog, type CreateKind } from "@/components/mesh-controls";
+import { MachineOrigin } from "@/components/machine-origin";
+import { useMesh, useMeshRows, openOnMachine } from "@/lib/mesh";
+import { useMachineStore } from "@/lib/machines";
 import { AttachmentPreviewLayout } from "@/components/attachment-preview-layout";
 import { ProjectSettingsDialog } from "@/components/project-settings-dialog";
 import { ProjectNavigation, type ProjectPanelView, type ProjectView } from "@/components/project-navigation";
@@ -22,13 +25,12 @@ import { GitPanel } from "@/components/panels/git-panel";
 import { NewChatPanel, TaskPanel } from "@/components/panels/chat-panel";
 import { BoardsPanel, TasksPanel } from "@/components/panels/taskboard-panel";
 import { EditorPanel } from "@/components/panels/editor-panel";
-import { api as defaultApi, setToken } from "@/lib/api";
 import { useBoostedApiClient } from "@/lib/api-context";
 
 import { useNotificationNavigation } from "@/hooks/use-notification-navigation";
 import { useConversationReadState } from "@/hooks/use-conversation-read-state";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
-import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
+import { machinePreferenceKey as defaultMachinePreferenceKey } from "@/lib/store";
 import { chatProject } from "@/lib/chat-project";
 import { codexThreadQuery } from "@/lib/codex-chat-state";
 import type { CodexChatThread } from "@/lib/types";
@@ -54,8 +56,7 @@ function savedTaskListWidth(machinePreferenceKey: typeof defaultMachinePreferenc
 }
 
 function TaskWorkspace({ taskId, detailOpen, onClose }: { taskId?: string; detailOpen: boolean; onClose(): void }) {
-  const host = useHostServices();
-  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const { machinePreferenceKey } = useHostBindings();
   const [listWidth, setListWidth] = useState(() => savedTaskListWidth(machinePreferenceKey));
   const listWidthRef = useRef(listWidth);
   const layout = useRef<HTMLDivElement>(null);
@@ -120,19 +121,23 @@ function TaskWorkspace({ taskId, detailOpen, onClose }: { taskId?: string; detai
 }
 
 function selectThreadLocation({ chat }: CodexChatThread) {
-  return { cwd: chat.cwd, projectId: chat.projectId, taskId: chat.taskId };
+  return { title: chat.title, cwd: chat.cwd, projectId: chat.projectId, taskId: chat.taskId };
 }
 
 export function AppShell() {
   const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const apiClient = host?.apiClient ?? defaultApiClient;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, apiClient, useAppStore } = useHostBindings();
   const queryClient = useQueryClient();
   const { profileId } = useBoostedApiClient();
 
   useNotificationNavigation();
-  const appUpdate = useAppUpdateState();
+  const target = useMesh((s) => s.target);
+  const hosts = useMesh((s) => s.hosts);
+  const offline = hosts[profileId]?.offline;
+  const filter = useMesh((s) => s.filter);
+  const [choosing, setChoosing] = useState<CreateKind>();
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const appUpdate = useAppUpdateState(host?.api);
   const hasNativeBranding = isTauriRuntime() && /Windows/i.test(navigator.userAgent);
   const [page, setPage] = useState(pageFromHash);
   const isMobile = useMobileLayout();
@@ -160,6 +165,8 @@ export function AppShell() {
   const agents = useQuery({ queryKey: ["agents"], queryFn: apiClient.assistant.list, refetchInterval: 5000 });
   const chats = useQuery({ queryKey: ["codex-chats", "all"], queryFn: () => api.codexChats(""), enabled: isMobile && page === "home" && view === "chat" && Boolean(chatId) });
   const activeThread = useQuery({ ...codexThreadQuery(api, queryClient, chatId ?? ""), select: selectThreadLocation, enabled: Boolean(chatId) && view === "chat" });
+  const meshProjects = useMeshRows("projects", projects.data);
+  const meshAgents = useMeshRows("agents", agents.data);
   const selectedAgent = agents.data?.find((agent) => agent.id === selectedAgentId) ?? agents.data?.[0];
   const activeChatProject = activeThread.data && projects.data
     ? chatProject(projects.data, activeThread.data.cwd, activeThread.data.projectId)
@@ -303,7 +310,7 @@ export function AppShell() {
       else if (id === "tasks") { useAppStore.getState().selectTask(undefined); setView("chat"); setProjectView("tasks"); goTo("projects"); }
       else if (id === "chat") {
         if (page === "projects") { setProjectPanel("chats"); newProjectChat(); }
-        else newChat();
+        else startGlobal("new-chat");
       }
       else if (id === "agents") { setView("agents"); goTo("home"); }
     }
@@ -333,12 +340,53 @@ export function AppShell() {
     ];
     for (const [name, listener] of listeners) window.addEventListener(name, listener);
     return () => { for (const [name, listener] of listeners) window.removeEventListener(name, listener); };
-  }, [page, goTo, newChat, openChats, setMobileChatsOpen]);
+  }, [page, goTo, newChat, openChats, setMobileChatsOpen, hosts, filter]);
+
+  function startGlobal(kind: CreateKind) {
+    const eligible = Object.entries(hosts).filter(([id, entry]) => !entry.offline && (!filter || filter === id));
+    if (host && (eligible.length > 1 || eligible.length === 0)) { setChoosing(kind); return; }
+    if (host && eligible[0][0] !== profileId) {
+      if (kind === "new-chat") setChoosing(kind);
+      else openOnMachine(eligible[0][0], { kind });
+      return;
+    }
+    if (kind === "new-chat") newChat();
+    if (kind === "open-project") setProjectDialogOpen(true);
+    if (kind === "create-agent") createAgent();
+    if (kind === "create-group") setNewGroupOpen(true);
+  }
+
+  useEffect(() => {
+    if (!target || target.machineId !== profileId || useMesh.getState().target !== target) return;
+    useMesh.setState({ target: undefined });
+    const action = target.action;
+    const store = useAppStore.getState();
+    switch (action.kind) {
+      case "codex": store.selectCodexChat(action.id); setView("chat"); goTo("home"); break;
+      case "group": store.selectGroup(action.id); setView("group"); goTo("home"); break;
+      case "agent": openAgent(action.id); break;
+      case "task": void api.task(action.id).then((task) => {
+        store.selectTask(task);
+        host?.dispatch(new CustomEvent("boosted:open-panel", { detail: "task" }));
+      }).catch(() => undefined); break;
+      case "project": store.selectProject(action.project); store.selectCodexChat(undefined); store.selectTask(undefined); setProjectView("tasks"); setView("chat"); goTo("projects"); break;
+      case "new-chat": store.selectProject(action.project); newChat(); break;
+      case "open-project": goTo("projects"); setProjectDialogOpen(true); break;
+      case "create-agent": createAgent(); break;
+      case "create-group": goTo("home"); setNewGroupOpen(true); break;
+      case "integrations": goTo("settings", "integrations"); break;
+    }
+  }, [target, profileId]);
 
   async function logout() {
+    const token = useMachineStore.getState().tokens[profileId];
     try { await api.logout(); }
     catch { /* Allow local sign-out while disconnected. */ }
-    finally { await setToken(); useAppStore.getState().setUser(undefined); queryClient.clear(); }
+    finally {
+      if (useMachineStore.getState().tokens[profileId] === token) await useMachineStore.getState().setToken(profileId);
+      useAppStore.getState().setUser(undefined);
+      queryClient.clear();
+    }
   }
 
   function selectProjectView(next: ProjectView) {
@@ -354,16 +402,16 @@ export function AppShell() {
 
   const returnToTask = useMutation({
     mutationFn: (id: string) => queryClient.fetchQuery({ queryKey: ["task", id], queryFn: () => api.task(id) }),
-    onSuccess: (task) => { useAppStore.getState().selectTask(task); setProjectView("tasks"); setView("task"); goTo("projects"); },
+    onSuccess: (task) => { useAppStore.getState().selectTask(task); if (host && useMachineStore.getState().activeId !== profileId) return; setProjectView("tasks"); setView("task"); goTo("projects"); },
   });
 
-  const navigation = destinations.map(({ id, label, icon: Icon }) => <Tooltip key={id}><TooltipTrigger asChild><button className="destination" aria-label={label} aria-current={page === id && !(id === "home" && view === "agents") ? "page" : undefined} onClick={() => { if (id === "home") setView(groupId ? "group" : "chat"); if (id === "boards") setView("chat"); goTo(id); }}><Icon /><span>{label}</span></button></TooltipTrigger><TooltipContent side="left">{label}</TooltipContent></Tooltip>);
+  const navigation = destinations.map(({ id, label, icon: Icon }) => <Tooltip key={id}><TooltipTrigger asChild><button className="destination" aria-label={label} aria-current={page === id && !(id === "home" && view === "agents") ? "page" : undefined} onClick={() => { if (id === "home") setView(groupId ? "group" : "chat"); if (id === "boards") setView("chat"); if (id === "projects") setProjectView("all"); goTo(id); }}><Icon /><span>{label}</span></button></TooltipTrigger><TooltipContent side="left">{label}</TooltipContent></Tooltip>);
 
   return <main className="app-frame" data-page={page} data-mobile-chat-open={mobileChatDetail}>
     <header className="shell-titlebar" hidden={mobileChatDetail}>
       {!hasNativeBranding && <><img src="/favicon.svg" alt="" /><span>Boosted</span></>}
       {appUpdate.phase === "downloading" && <span className="shell-update">Updating{formatUpdateProgress(appUpdate) !== undefined ? ` ${formatUpdateProgress(appUpdate)}%` : "…"}</span>}
-      <div className="shell-machine"><MachineSwitcher onManage={() => goTo("settings")} /></div>
+      <div className="shell-machine"><MachineFilter onManage={() => goTo("settings", "connections")} /></div>
     </header>
     <section className="content-surface" data-chat-sidebar={chatSidebarVisible} aria-label="Content">
     <section className="main-surface" hidden={mobileChatsPage} aria-label={`${page === "home" && view === "agents" ? "Agents" : mobileChatDetail ? "Chat" : current.label} page`}>
@@ -375,18 +423,20 @@ export function AppShell() {
             <span>{selectedAgent?.profile.name ?? "Agents"}</span><ChevronDown />
           </button></DropdownMenuTrigger>
           {/* WebKit otherwise searches the unselectable transcript for a caret on mouse down. */}
-          <DropdownMenuContent align="start" onMouseDown={(event) => event.preventDefault()}><DropdownMenuLabel>Agents</DropdownMenuLabel>{agents.data?.map((agent) => <DropdownMenuItem key={agent.id} onSelect={() => openAgent(agent.id)}>
-            <AgentAvatar name={agent.profile.name} avatar={agent.profile.avatar} className="size-6 text-[10px]" /><span>{agent.profile.name}</span>
+          <DropdownMenuContent align="start" onMouseDown={(event) => event.preventDefault()}><DropdownMenuLabel>Agents</DropdownMenuLabel>{meshAgents.map((agent) => <DropdownMenuItem key={agent.meshKey} disabled={agent.offline} onSelect={() => agent.machineId ? openOnMachine(agent.machineId, { kind: "agent", id: agent.id }) : openAgent(agent.id)}>
+            <AgentAvatar name={agent.profile.name} avatar={agent.profile.avatar} className="size-6 text-[10px]" /><span>{agent.profile.name}</span><MachineOrigin name={agent.origin} />
           </DropdownMenuItem>)}</DropdownMenuContent>
-        </DropdownMenu> : <span className="main-page-label">{mobileChatDetail ? (chats.data?.find((chat) => chat.id === chatId)?.title ?? "New chat") : current.label}</span>}
+        </DropdownMenu> : <span className="main-page-label">{(page === "home" || page === "projects" && projectView === "chat") && view === "chat" && chatId ? (activeThread.data?.title ?? chats.data?.find((chat) => chat.id === chatId)?.title ?? "Chat") : mobileChatDetail ? (chats.data?.find((chat) => chat.id === chatId)?.title ?? "New chat") : current.label}</span>}
+        {(page === "home" || page === "projects" && projectView !== "all") && <MachineOrigin />}
         {page === "home" && view !== "group" && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Project tools"><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="start"><DropdownMenuLabel>Project tools</DropdownMenuLabel>{tools.map(({ id, label, icon: Icon }) => <DropdownMenuItem key={id} onClick={() => { setToolView(id); }}><Icon />{label}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         <div className="main-header-actions">
           {view === "chat" && activeThread.data?.taskId && (page === "home" || (page === "projects" && projectView === "chat")) && <Button variant="ghost" size="sm" onClick={() => returnToTask.mutate(activeThread.data!.taskId!)} disabled={returnToTask.isPending}><ArrowLeft />Back to task</Button>}
-        {project && !(page === "home" && (view === "agents" || view === "group")) && <><DropdownMenu><DropdownMenuTrigger asChild><button className="project-context"><ProjectAvatar project={project} /><span>{project.name}</span><ChevronDown /></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Project</DropdownMenuLabel>{projects.data?.map((entry) => <DropdownMenuItem key={entry.id} onClick={() => { useAppStore.getState().selectProject(entry); setView("chat"); if (page === "projects") { setProjectPanel("chats"); setProjectView("tasks"); } }}><ProjectAvatar project={entry} />{entry.name}</DropdownMenuItem>)}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => setProjectDialogOpen(true)}><Plus />Open project</DropdownMenuItem></DropdownMenuContent></DropdownMenu><Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Project settings" onClick={() => setProjectSettingsOpen(true)}><Settings2 /></Button></TooltipTrigger><TooltipContent>Project settings</TooltipContent></Tooltip></>}
+        {project && !(page === "home" && (view === "agents" || view === "group")) && <><DropdownMenu><DropdownMenuTrigger asChild><button className="project-context"><ProjectAvatar project={project} /><span>{project.name}</span><MachineOrigin /><ChevronDown /></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Project</DropdownMenuLabel>{meshProjects.map((entry) => <DropdownMenuItem key={entry.meshKey} disabled={entry.offline} onClick={() => { if (entry.machineId) { openOnMachine(entry.machineId, { kind: page === "projects" ? "project" : "new-chat", project: entry }); return; } useAppStore.getState().selectProject(entry); setView("chat"); if (page === "projects") { setProjectPanel("chats"); setProjectView("tasks"); } }}><ProjectAvatar project={entry} />{entry.name}<MachineOrigin name={entry.origin} /></DropdownMenuItem>)}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => setProjectDialogOpen(true)}><Plus />Open project</DropdownMenuItem></DropdownMenuContent></DropdownMenu><Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Project settings" onClick={() => setProjectSettingsOpen(true)}><Settings2 /></Button></TooltipTrigger><TooltipContent>Project settings</TooltipContent></Tooltip></>}
         </div>
       </header>
+      {offline && <p role="status" className="settings-note">Offline <MachineOrigin /></p>}
       {returnToTask.error && <p role="alert" className="px-4 py-2 text-xs text-destructive">{returnToTask.error.message}</p>}
-      <div className="workspace-body" data-tools-open={toolsOpen}>
+      <div className="workspace-body" data-tools-open={toolsOpen} inert={Boolean(offline && (page === "home" || page === "projects" && projectView !== "all"))}>
       {toolView && <aside className="workspace-tools immersive-panel" aria-label="Project tools panel" hidden={!toolsOpen}>
         <header className="workspace-tools-header"><nav aria-label="Project tool panels">{tools.map(({ id, label, icon: Icon }) => <Tooltip key={id}><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={label} aria-pressed={toolView === id} onClick={() => { setToolView(id); }}><Icon /></Button></TooltipTrigger><TooltipContent>{label}</TooltipContent></Tooltip>)}</nav><Button variant="ghost" size="icon-sm" aria-label="Close project tools" onClick={() => setToolView(undefined)}><X /></Button></header>
         <div className="workspace-tools-content"><Suspense fallback={<div className="empty-state">Loading…</div>}>
@@ -401,7 +451,7 @@ export function AppShell() {
           <EditorPanel />
         </div> : view === "group" && groupId ? <GroupPanel key={profileId + ":" + groupId} groupId={groupId} headerTarget={mobileChatDetail ? groupHeaderTarget : null} /> : view === "agents" ? <AgentsPanel selectedId={selectedAgentId} selectAgent={selectAgent} createAgentOpen={createAgentOpen} onCreateAgentOpenChange={setCreateAgentOpen} /> : chatId ? <CodexChatPanel key={chatId} threadId={chatId} /> : <NewChatPanel key={projectId ?? "empty"} />)}
         {page === "scheduled" && <ScheduledPage />}
-        {page === "projects" && (projectView === "all" || !project ? <ProjectsPage onOpenProject={() => setProjectDialogOpen(true)} onSelect={() => selectProjectView("tasks")} /> : <div className="project-workspace">
+        {page === "projects" && (projectView === "all" || !project ? <ProjectsPage onOpenProject={() => startGlobal("open-project")} onSelect={() => selectProjectView("tasks")} /> : <div className="project-workspace">
           <div className="project-workspace-content">
             {projectView === "tasks" && (isMobile && view === "task" && taskId ? <TaskPanel key={taskId} onClose={() => setView("chat")} /> : <TaskWorkspace taskId={taskId} detailOpen={view === "task" && Boolean(taskId)} onClose={() => setView("chat")} />)}
             {projectView === "chat" && (chatId ? <CodexChatPanel key={chatId} threadId={chatId} /> : <NewChatPanel key={projectId} />)}
@@ -415,7 +465,8 @@ export function AppShell() {
     </section>
     {page !== "settings" && <aside className="right-navigation" hidden={!chatSidebarVisible || (isMobile && !mobileChatsPage)} aria-label="Navigation and chats">
       <h1 className="mobile-chats-heading">Chats</h1>
-      {page === "projects" ? <ProjectNavigation view={projectView} panel={projectPanel} onPanel={setProjectPanel} onNewChat={newProjectChat} /> : <ChatList agents={agents.data ?? []} activeAgentId={page === "home" && view === "agents" ? selectedAgent?.id : undefined} activeGroupId={page === "home" && view === "group" ? groupId : undefined} activeChatId={page === "home" && view === "chat" ? chatId : undefined} onSelectAgent={openAgent} onCreateAgent={createAgent} onNewChat={newChat} onOpenProject={() => setProjectDialogOpen(true)} onClose={() => setMobileChatsOpen(false)} />}
+      <UnavailableMachines onManage={() => goTo("settings", "connections")} />
+      {page === "projects" ? <ProjectNavigation view={projectView} panel={projectPanel} onPanel={setProjectPanel} onNewChat={newProjectChat} /> : <ChatList agents={agents.data ?? []} activeAgentId={page === "home" && view === "agents" ? selectedAgent?.id : undefined} activeGroupId={page === "home" && view === "group" ? groupId : undefined} activeChatId={page === "home" && view === "chat" ? chatId : undefined} onSelectAgent={openAgent} onCreateAgent={() => startGlobal("create-agent")} onNewChat={() => startGlobal("new-chat")} createGroupOpen={newGroupOpen} onCreateGroup={() => startGlobal("create-group")} onGroupOpenChange={setNewGroupOpen} onOpenProject={() => startGlobal("open-project")} onClose={() => setMobileChatsOpen(false)} />}
 
     </aside>}
     </section>
@@ -427,9 +478,10 @@ export function AppShell() {
       {destinations.map(({ id, label, icon }) => {
         const Icon = id === "home" ? MessagesSquare : icon;
         const mobileLabel = id === "home" ? "Chats" : label;
-        return <button key={id} className="destination" aria-label={mobileLabel} aria-current={page === id ? "page" : undefined} onClick={() => { if (id === "home") openChats(); else { if (id === "boards") setView("chat"); goTo(id); } }}><Icon /><span>{mobileLabel}</span></button>;
+        return <button key={id} className="destination" aria-label={mobileLabel} aria-current={page === id ? "page" : undefined} onClick={() => { if (id === "home") openChats(); else { if (id === "boards") setView("chat"); if (id === "projects") setProjectView("all"); goTo(id); } }}><Icon /><span>{mobileLabel}</span></button>;
       })}
     </nav>
+    {choosing && <CreateTargetDialog kind={choosing} onClose={() => setChoosing(undefined)} />}
     <OpenProjectDialog open={projectDialogOpen} onOpenChange={setProjectDialogOpen} />
     <ProjectSettingsDialog project={project} open={projectSettingsOpen} onOpenChange={setProjectSettingsOpen} />
     <NewTaskDialog open={newTaskDialogOpen} onOpenChange={setNewTaskDialogOpen} />

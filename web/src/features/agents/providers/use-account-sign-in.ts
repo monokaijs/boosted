@@ -1,11 +1,6 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useEffect, useRef, useState } from "react"
-import {
-  apiClient as defaultApiClient,
-  type AuthenticateProviderAccountRequest,
-  type AuthenticateProviderAccountResponse,
-  type ProviderAccountResponse,
-} from "@/features/agents/lib/api-client"
+import { type AuthenticateProviderAccountRequest, type AuthenticateProviderAccountResponse, type ProviderAccountResponse } from "@/features/agents/lib/api-client";
 import { readError } from "@/features/agents/lib/session"
 
 const pollIntervalMs = 2000
@@ -20,8 +15,7 @@ export function useAccountSignIn(
   onAccountChange: (account: ProviderAccountResponse) => void,
   onConnected?: (account: ProviderAccountResponse) => void | Promise<void>,
 ) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)

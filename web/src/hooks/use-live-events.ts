@@ -11,7 +11,7 @@ import { applyCodexEvent } from "@/lib/codex-chat-state";
 import { useUnreadStore } from "@/lib/unread-conversations";
 import { assistantSummary, shouldAcceptAssistantState } from "@/features/agents/lib/assistant-state";
 import type { AssistantState, AssistantSummary } from "@/features/agents/types/assistant";
-import type { CodexLiveEvent, LiveEvent } from "@/lib/types";
+import type { CodexChat, CodexLiveEvent, LiveEvent } from "@/lib/types";
 
 export function useLiveEvents(setOffline?: (offline: boolean) => void) {
   const host = useHostServices();
@@ -31,6 +31,7 @@ export function useLiveEvents(setOffline?: (offline: boolean) => void) {
       connection.addEventListener("open", () => {
         if (disposed || socket !== connection || useMachineStore.getState().tokens[api.profileId] !== token) return;
         connection.send(JSON.stringify({ type: "authenticate", token }));
+        void queryClient.invalidateQueries({ queryKey: ["me"] });
         setOffline?.(false);
         void queryClient.invalidateQueries({ queryKey: ["groups"] });
         // Recover updates missed during a socket disconnect, including hidden views.
@@ -39,10 +40,10 @@ export function useLiveEvents(setOffline?: (offline: boolean) => void) {
         }
       });
       connection.addEventListener("message", (message) => {
-        if (disposed || socket !== connection) return;
+        if (disposed || socket !== connection || useMachineStore.getState().tokens[api.profileId] !== token) return;
         try {
           const event = JSON.parse(message.data) as LiveEvent;
-          void notifyForLiveEvent(event, api);
+          void notifyForLiveEvent(event, api, (id) => queryClient.getQueryData<CodexChat[]>(["codex-chats", "all"])?.find((chat) => chat.id === id)?.title);
           if (event.topic === "assistant.message") {
             const data = event.data as { agentId?: string; content?: string };
             if (data.agentId && data.content?.trim()) useUnreadStore.getState().receive(api.profileId, "agent", data.agentId);

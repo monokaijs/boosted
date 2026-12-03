@@ -315,3 +315,13 @@
 }
 
 .main-header-actions .project-context > span { min-width: 0; }
+
+.machine-origin { flex: none; max-width: min(15ch, 32vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.mesh-item-title, .mesh-settings-machine { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mesh-item-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-settings-machine { margin-bottom: 12px; font-size: 13px; }
+.mesh-settings-machine select { padding: 5px 8px; background: var(--card); border: 1px solid var(--border); border-radius: 5px; }
+.mesh-target-list { max-height: 60vh; overflow: auto; }
+.mesh-target-list section { display: grid; gap: 4px; padding: 4px; }
+.mesh-target-list button { justify-content: start; }
+.mesh-target-list h3 { color: var(--muted-foreground); font-size: 12px; }

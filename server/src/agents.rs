@@ -629,7 +629,11 @@ pub(crate) async fn list_agents(State(state): State<AppState>) -> Json<Vec<Value
         let last_message_at = a["messages"].as_array().and_then(|messages| messages.iter().rev().find(|message|
             message["role"] == "assistant" && message["content"].as_str().is_some_and(|content| !content.trim().is_empty())
         )).map(|message| message["createdAt"].clone()).unwrap_or(Value::Null);
-        json!({"id":a["id"],"profile":a["profile"],"status":a["status"],"accountId":a["accountId"],"activeExternalSession":a["activeExternalSession"],"createdAt":a["createdAt"],"updatedAt":a["updatedAt"],"lastMessageAt":last_message_at})
+        let schedules: Vec<_> = a["followUps"].as_array().into_iter().flatten()
+            .filter(|item| item["kind"] == "schedule" && item["status"] != "completed" && item["status"] != "cancelled")
+            .map(|item| json!({"id":item["id"],"dueAt":item["dueAt"],"instructions":item["instructions"],"status":item["status"]}))
+            .collect();
+        json!({"id":a["id"],"profile":a["profile"],"status":a["status"],"accountId":a["accountId"],"activeExternalSession":a["activeExternalSession"],"createdAt":a["createdAt"],"updatedAt":a["updatedAt"],"lastMessageAt":last_message_at,"schedules":schedules})
     }).collect();
     agents.sort_by_key(|a| a["createdAt"].as_str().unwrap_or_default().to_owned());
     Json(agents)
@@ -5195,6 +5199,48 @@ supports_websockets = false
             updater: updater::ServerUpdater::disabled("Test"),
         };
         (root, state)
+    }
+
+    #[tokio::test]
+    async fn mesh_clients_observe_provider_rotation_in_the_owning_runtime() {
+        let (root, mut state) = fixture().await;
+        state.providers = providers::ProviderManager::test_with_python(root.path(), r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+token_file = Path(os.environ["CODEX_HOME"]) / "fixture-session"
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    result = {}
+    if req["method"] == "model/list":
+        # The provider consumes the previous grant and rotates it once per use.
+        previous = token_file.read_text() if token_file.exists() else "private-0"
+        generation = int(previous.split("-")[1]) + 1
+        token_file.write_text("private-" + str(generation))
+        result = {"data": [{"id": "fixture-model"}]}
+    if req["method"] == "account/read":
+        assert req["params"]["refreshToken"] is False
+        result = {"account": {"type": "chatgpt", "email": "fixture@example.test", "refreshToken": token_file.read_text()}}
+    print(json.dumps({"id": req["id"], "result": result}), flush=True)
+"#);
+        let account = json!({"id":"fixture","providerId":"codex","status":"CONNECTED","settings":{}});
+        providers::save_document(&state.db, "accounts", &account).await.unwrap();
+        let catalog = || providers::account_models(State(state.clone()), AxumPath("fixture".into()));
+        let (first, second) = tokio::join!(catalog(), catalog());
+        for result in [first, second] {
+            assert_eq!(result.unwrap().0["data"][0]["id"], "fixture-model");
+        }
+        let read = || providers::read_account(State(state.clone()), AxumPath("fixture".into()));
+        let (first, second) = tokio::join!(read(), read());
+        for result in [first, second] {
+            let account = result.unwrap().0;
+            assert_eq!(account["authState"]["email"], "fixture@example.test");
+            assert!(!account.to_string().contains("private-"));
+        }
+        let home = providers::account_home(&state.providers, &account).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("fixture-session")).unwrap(), "private-2");
+        state.providers.client(&state.db, "fixture").await.unwrap().shutdown().await;
     }
 
     #[cfg(unix)]

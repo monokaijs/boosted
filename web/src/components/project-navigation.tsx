@@ -1,14 +1,13 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { MachineOrigin } from "@/components/machine-origin";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Files, GitBranch, LoaderCircle, MessagesSquare, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FilesPanel } from "@/components/panels/files-panel";
 import { GitPanel } from "@/components/panels/git-panel";
-import { api as defaultApi } from "@/lib/api";
 import { chatProject } from "@/lib/chat-project";
 import { chatActivity } from "@/lib/codex-chat-status";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 export type ProjectView = "all" | "tasks" | "chat" | "editor";
@@ -26,10 +25,7 @@ export function ProjectNavigation({ view, panel, onPanel, onNewChat }: {
   onPanel(panel: ProjectPanelView): void;
   onNewChat(): void;
 }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, useAppStore, dispatch } = useHostBindings();
   const [search, setSearch] = useState("");
   const projectId = useAppStore((state) => state.selectedProjectId);
   const chatId = useAppStore((state) => state.selectedCodexChatId);
@@ -60,7 +56,7 @@ export function ProjectNavigation({ view, panel, onPanel, onNewChat }: {
       <div className="chat-list-scroll">
         {chats.isPending && <p className="chat-list-note">Loading chats…</p>}
         {chats.error && <p role="alert" className="chat-list-note">Unable to load chats. <button onClick={() => void chats.refetch()}>Retry</button></p>}
-        {projectChats?.map((chat) => <button key={chat.id} className={cn("chat-list-row", view === "chat" && chatId === chat.id && "is-selected")} aria-current={view === "chat" && chatId === chat.id ? "page" : undefined} onClick={() => dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: chat.id } }))}><MessagesSquare /><span>{chat.title}</span>{chatActivity(chat.status) === "running" && <LoaderCircle className="chat-status chat-status-running" aria-label="Running" />}</button>)}
+        {projectChats?.map((chat) => <button key={chat.id} className={cn("chat-list-row", view === "chat" && chatId === chat.id && "is-selected")} aria-current={view === "chat" && chatId === chat.id ? "page" : undefined} onClick={() => dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: chat.id } }))}><MessagesSquare /><span>{chat.title}</span><MachineOrigin />{chatActivity(chat.status) === "running" && <LoaderCircle className="chat-status chat-status-running" aria-label="Running" />}</button>)}
         {!chats.isPending && !chats.error && projectChats?.length === 0 && <p className="chat-list-note">{needle ? "No matching chats." : "No chats in this project yet."}</p>}
       </div>
     </section>}

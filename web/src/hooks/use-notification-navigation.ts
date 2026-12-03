@@ -1,3 +1,6 @@
+import { openOnMachine } from "@/lib/mesh";
+import { useHostServices } from "@/lib/host-context";
+import { useMachineStore } from "@/lib/machines";
 import { useEffect } from "react";
 import { useBoostedApiClient } from "@/lib/api-context";
 import { useAppStore } from "@/lib/store";
@@ -6,14 +9,22 @@ import { chatProject } from "@/lib/chat-project";
 type NotificationClickData = {
   kind?: "group" | "agent" | "task" | "codex" | "integration";
   id?: string;
+  machineId?: string;
 };
 
 export function useNotificationNavigation() {
+  const host = useHostServices();
   const api = useBoostedApiClient();
 
   useEffect(() => {
     async function openNotification(data: NotificationClickData) {
       if (!data.id) return;
+      if (host) {
+        const profiles = useMachineStore.getState().profiles;
+        const owner = data.machineId ?? (profiles.length === 1 ? profiles[0].id : undefined);
+        if (owner && data.kind) openOnMachine(owner, data.kind === "integration" ? { kind: "integrations" } : { kind: data.kind, id: data.id });
+        return;
+      }
       if (data.kind === "group") {
         useAppStore.getState().selectGroup(data.id);
         useAppStore.getState().setTaskDrawerOpen(false);
@@ -51,8 +62,9 @@ export function useNotificationNavigation() {
     const params = new URLSearchParams(window.location.search);
     const kind = params.get("notification");
     const id = params.get("notificationId");
-    if ((kind === "group" || kind === "agent" || kind === "task" || kind === "codex") && id) {
-      void openNotification({ kind, id }).catch(() => undefined);
+    if ((kind === "group" || kind === "agent" || kind === "task" || kind === "codex" || kind === "integration") && id) {
+      void openNotification({ kind, id, machineId: params.get("machineId") ?? undefined }).catch(() => undefined);
+      params.delete("machineId");
       params.delete("notification");
       params.delete("notificationId");
       const search = params.toString();
@@ -60,5 +72,5 @@ export function useNotificationNavigation() {
     }
 
     return () => navigator.serviceWorker?.removeEventListener("message", message);
-  }, [api]);
+  }, [api, host]);
 }

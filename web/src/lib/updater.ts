@@ -47,10 +47,6 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-function snapshot() {
-  return states.get(getActiveApiClient()) ?? initialState;
-}
-
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -111,13 +107,13 @@ async function runServerUpdateCheck(api: ApiClient) {
   if (api === getActiveApiClient()) await refreshWebApp();
 }
 
-export function useAppUpdateState() {
+export function useAppUpdateState(client?: ApiClient) {
   useMachineStore((state) => state.activeId);
+  const snapshot = () => states.get(client ?? getActiveApiClient()) ?? initialState;
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-export function checkAndInstallAppUpdate() {
-  const api = getActiveApiClient();
+export function checkAndInstallAppUpdate(api = getActiveApiClient()) {
   const currentOperation = operations.get(api);
   if (currentOperation) return currentOperation;
 
@@ -132,8 +128,7 @@ export function checkAndInstallAppUpdate() {
   return operation;
 }
 
-export function refreshAppUpdateAvailability() {
-  const api = getActiveApiClient();
+export function refreshAppUpdateAvailability(api = getActiveApiClient()) {
   const currentOperation = operations.get(api) ?? availabilityChecks.get(api);
   if (currentOperation) return currentOperation;
 

@@ -222,7 +222,7 @@ describe("page navigation and conversations", () => {
     expect(screen.getByRole("main")).toHaveAttribute("data-mobile-chat-open", "true");
     expect(screen.queryByRole("navigation", { name: "Mobile navigation" })).not.toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "Navigation and chats" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Test machine")).not.toBeVisible();
+    expect(screen.queryByRole("button", { name: "All machines" })).not.toBeInTheDocument();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Switch agent" }), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Pock" }));
     expect(await screen.findByText("Agent conversation pock")).toBeInTheDocument();
@@ -244,7 +244,7 @@ describe("page navigation and conversations", () => {
     vi.stubGlobal("innerWidth", 393);
     renderShell();
     const mobile = within(screen.getByRole("navigation", { name: "Mobile navigation" }));
-    for (const [tab, content] of [["Scheduled", "Scheduled work is coming"], ["Projects", "A home for your code and conversations."], ["Boards", "Boards content"], ["Settings", "Settings page content"]]) {
+    for (const [tab, content] of [["Scheduled", "No scheduled follow-ups"], ["Projects", "A home for your code and conversations."], ["Boards", "Boards content"], ["Settings", "Settings page content"]]) {
       fireEvent.click(mobile.getByRole("button", { name: tab }));
       expect(await screen.findByText(content)).toBeInTheDocument();
       expect(mobile.getByRole("button", { name: tab })).toHaveAttribute("aria-current", "page");
@@ -395,7 +395,7 @@ describe("page navigation and conversations", () => {
     renderShell();
     await screen.findByRole("button", { name: "Expand Alpha" });
     goTo("Scheduled");
-    expect(screen.getByRole("heading", { name: "Scheduled work is coming" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "No scheduled follow-ups" })).toBeInTheDocument();
     expect(screen.queryByText("Start a conversation")).not.toBeInTheDocument();
     goTo("Boards");
     expect(screen.getByText("Boards content")).toBeInTheDocument();

@@ -22,7 +22,7 @@ type MachineStore = {
   tokens: Record<string, string | undefined>;
   initialize: () => Promise<void>;
   addProfile: (profile: MachineProfile, token: string) => Promise<void>;
-  updateProfile: (id: string, update: Pick<MachineProfile, "name" | "baseUrl">) => Promise<void>;
+  updateProfile: (id: string, update: Pick<MachineProfile, "name" | "baseUrl">, verifiedToken?: string) => Promise<void>;
   removeProfile: (id: string) => Promise<void>;
   setActive: (id: string) => Promise<void>;
   setToken: (id: string, token?: string) => Promise<void>;
@@ -44,7 +44,7 @@ async function readPreference(key: string) {
   return localStorage.getItem(key);
 }
 
-async function writePreference(key: string, value: string) {
+function writePreference(key: string, value: string) {
   localStorage.setItem(key, value);
 }
 
@@ -52,9 +52,24 @@ async function readToken(id: string) {
   return localStorage.getItem(storedTokenKey(id)) ?? undefined;
 }
 
-async function writeToken(id: string, token?: string) {
+function writeToken(id: string, token?: string) {
   if (token) localStorage.setItem(storedTokenKey(id), token);
   else localStorage.removeItem(storedTokenKey(id));
+}
+
+function clearMachineStorage(id: string, keepPreferences = false) {
+  writeToken(id);
+  localStorage.removeItem(`boosted.selected-agent.${id}`);
+  for (const storage of [localStorage, sessionStorage]) {
+    const prefix = machineScopedKey(id, "");
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const suffix = key.slice(prefix.length);
+      if (keepPreferences && storage === localStorage && (suffix === "notifications.v1" || suffix.startsWith("layout."))) continue;
+      storage.removeItem(key);
+    }
+  }
 }
 
 function machineLabel(baseUrl: string) {
@@ -118,9 +133,13 @@ function migrateLegacyState(machineId: string) {
   }
 }
 
-async function saveRegistry(profiles: MachineProfile[], activeId?: string) {
+function saveRegistry(profiles: MachineProfile[], activeId?: string) {
   const snapshot: RegistrySnapshot = { version: 1, profiles, activeId };
-  await writePreference(registryKey, JSON.stringify(snapshot));
+  writePreference(registryKey, JSON.stringify(snapshot));
+}
+
+export function createMachineId() {
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function defaultProfile(): MachineProfile | undefined {
@@ -128,7 +147,7 @@ function defaultProfile(): MachineProfile | undefined {
   if (!configured) return undefined;
   const baseUrl = normalizeMachineBaseUrl(configured);
   return {
-    id: crypto.randomUUID(),
+    id: createMachineId(),
     name: machineLabel(baseUrl),
     baseUrl,
     createdAt: new Date().toISOString(),
@@ -162,50 +181,55 @@ export const useMachineStore = create<MachineStore>((set, get) => ({
           migrateLegacyState(profile.id);
           const legacyToken = localStorage.getItem(legacyTokenKey);
           if (legacyToken) {
-            await writeToken(profile.id, legacyToken);
+            writeToken(profile.id, legacyToken);
             localStorage.removeItem(legacyTokenKey);
           }
         }
-        await saveRegistry(snapshot.profiles, snapshot.activeId);
+        saveRegistry(snapshot.profiles, snapshot.activeId);
       }
       const validActiveId = snapshot.profiles.some((profile) => profile.id === snapshot.activeId)
         ? snapshot.activeId
         : snapshot.profiles[0]?.id;
       const tokens = Object.fromEntries(await Promise.all(snapshot.profiles.map(async (profile) => [profile.id, await readToken(profile.id)])));
       set({ hydrated: true, profiles: snapshot.profiles, activeId: validActiveId, tokens });
-      if (validActiveId !== snapshot.activeId) await saveRegistry(snapshot.profiles, validActiveId);
+      if (validActiveId !== snapshot.activeId) saveRegistry(snapshot.profiles, validActiveId);
     })().finally(() => { initialization = undefined; });
     return initialization;
   },
   addProfile: async (profile, token) => {
     const current = get();
-    if (current.profiles.some((entry) => entry.baseUrl === profile.baseUrl)) throw new Error("That server is already saved.");
+    if (current.profiles.some((entry) => entry.baseUrl === profile.baseUrl || entry.id === profile.id)) throw new Error("That server is already saved.");
     const profiles = [...current.profiles, profile];
-    await writeToken(profile.id, token);
-    await saveRegistry(profiles, profile.id);
-    set({ profiles, activeId: profile.id, tokens: { ...current.tokens, [profile.id]: token } });
+    const activeId = current.activeId && current.tokens[current.activeId] ? current.activeId : profile.id;
+    writeToken(profile.id, token);
+    saveRegistry(profiles, activeId);
+    set({ profiles, activeId, tokens: { ...current.tokens, [profile.id]: token } });
   },
-  updateProfile: async (id, update) => {
+  updateProfile: async (id, update, verifiedToken) => {
     const current = get();
-    if (current.profiles.some((entry) => entry.id !== id && entry.baseUrl === update.baseUrl)) throw new Error("That server is already saved.");
     const previous = current.profiles.find((profile) => profile.id === id);
     if (!previous) throw new Error("Machine not found.");
-    if (previous.baseUrl !== update.baseUrl) {
-      await get().setToken(id);
+    if (current.profiles.some((entry) => entry.id !== id && entry.baseUrl === update.baseUrl)) throw new Error("That server is already saved.");
+    const changedOrigin = previous.baseUrl !== update.baseUrl;
+    if (changedOrigin && !verifiedToken) throw new Error("Sign in to the new server before saving.");
+    const next = changedOrigin ? { ...update, id: createMachineId(), createdAt: new Date().toISOString() } : { ...previous, ...update };
+    const profiles = current.profiles.map((profile) => profile.id === id ? next : profile);
+    const activeId = current.activeId === id ? next.id : current.activeId;
+    const tokens = { ...current.tokens };
+    if (verifiedToken) {
+      writeToken(next.id, verifiedToken);
+      tokens[next.id] = verifiedToken;
     }
-    const profiles = current.profiles.map((profile) => profile.id === id ? { ...profile, ...update, isBootstrap: previous.baseUrl === update.baseUrl && profile.isBootstrap } : profile);
-    await saveRegistry(profiles, current.activeId);
-    set({ profiles });
+    saveRegistry(profiles, activeId);
+    if (changedOrigin) { clearMachineStorage(id); delete tokens[id]; }
+    set({ profiles, activeId, tokens });
   },
   removeProfile: async (id) => {
     const current = get();
     const profiles = current.profiles.filter((profile) => profile.id !== id);
     const activeId = current.activeId === id ? profiles[0]?.id : current.activeId;
-    await writeToken(id);
-    await saveRegistry(profiles, activeId);
-    const prefix = `boosted.machine.${id}.`;
-    const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)).filter((key): key is string => Boolean(key));
-    for (const key of keys) if (key.startsWith(prefix)) localStorage.removeItem(key);
+    saveRegistry(profiles, activeId);
+    clearMachineStorage(id);
     const tokens = { ...current.tokens };
     delete tokens[id];
     set({ profiles, activeId, tokens });
@@ -213,11 +237,13 @@ export const useMachineStore = create<MachineStore>((set, get) => ({
   setActive: async (id) => {
     const current = get();
     if (!current.profiles.some((profile) => profile.id === id)) throw new Error("Machine not found.");
-    await saveRegistry(current.profiles, id);
+    saveRegistry(current.profiles, id);
     set({ activeId: id });
   },
   setToken: async (id, token) => {
-    await writeToken(id, token);
+    if (!get().profiles.some((p) => p.id === id)) return;
+    if (get().tokens[id] && get().tokens[id] !== token) clearMachineStorage(id, true);
+    writeToken(id, token);
     set((state) => ({ tokens: { ...state.tokens, [id]: token } }));
   },
 }));

@@ -1,4 +1,5 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { MachineOrigin } from "@/components/machine-origin";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, Bold, ChevronRight, Code2, Eye, Folder, FolderOpen, GitBranch, HardDrive, Italic, Link, List, ListOrdered, LoaderCircle, Paperclip, Pencil, RefreshCw, Settings2, UserPlus, X } from "lucide-react";
@@ -8,8 +9,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
-import { api as defaultApi } from "@/lib/api";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { CodexAccessOption, FolderBrowseEntry, Task, TaskAttachment } from "@/lib/types";
 
 function folderBreadcrumbs(path: string) {
@@ -27,10 +26,7 @@ function folderBreadcrumbs(path: string) {
 }
 
 export function NewTaskDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, useAppStore, dispatch } = useHostBindings();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [mode, setMode] = useState<"write" | "preview">("write");
@@ -141,9 +137,7 @@ export function NewTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCha
 }
 
 export function OpenProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const [folderPath, setFolderPath] = useState<string>();
   const [location, setLocation] = useState("");
   const [selected, setSelected] = useState<FolderBrowseEntry>();
@@ -185,7 +179,7 @@ export function OpenProjectDialog({ open, onOpenChange }: { open: boolean; onOpe
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="project-open-dialog max-w-2xl">
-        <DialogHeader><div className="mb-2 flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><FolderOpen className="size-4" /></div><DialogTitle>Open project</DialogTitle></DialogHeader>
+        <DialogHeader><div className="mb-2 flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary"><FolderOpen className="size-4" /></div><DialogTitle>Open project <MachineOrigin /></DialogTitle></DialogHeader>
         <div className="overflow-hidden rounded-lg border border-border bg-background/35">
           <form className="flex items-center gap-1.5 p-2" onSubmit={(event) => { event.preventDefault(); if (location.trim()) navigate(location.trim()); }}>
             <Button type="button" variant="ghost" size="icon-sm" title="Parent folder" disabled={!folders.data?.parent} onClick={() => folders.data?.parent && navigate(folders.data.parent)}><ArrowUp /></Button>
@@ -233,8 +227,7 @@ export function OpenProjectDialog({ open, onOpenChange }: { open: boolean; onOpe
 }
 
 export function UsersDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
+  const { api } = useHostBindings();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const queryClient = useQueryClient();
@@ -259,9 +252,7 @@ export function UsersDialog({ open, onOpenChange }: { open: boolean; onOpenChang
 }
 
 export function ForcePasswordDialog() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const user = useAppStore((state) => state.user);
   const setUser = useAppStore((state) => state.setUser);
   const [currentPassword, setCurrentPassword] = useState("");

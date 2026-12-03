@@ -23,7 +23,7 @@ import { HostContext, useHostServices } from "@/lib/host-context";
 import { machineScopedKey } from "@/lib/machines";
 import { createAgentApi } from "@/features/agents/lib/api-client";
 import { CatalogObserver } from "@/components/mesh-host";
-import { useMesh } from "@/lib/mesh";
+import { reportStartupError, useMesh } from "@/lib/mesh";
 import type { SetupState, User } from "@/lib/types";
 
 const AppShell = lazy(() => import("@/components/app-shell").then((module) => ({ default: module.AppShell })));
@@ -56,11 +56,18 @@ function SessionRoot({ profile, focused }: { profile: MachineProfile; focused: b
     retry: (failureCount, error) => shouldRetrySetup(profile, failureCount, error),
     retryDelay: setupRetryDelay,
   });
-  const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: Boolean(token) && setup.data?.needsSetup === false, retry: false });
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: Boolean(token) && setup.data?.needsSetup === false, retry: false, refetchInterval: (query) => query.state.status === "error" ? 10000 : false });
 
   useEffect(() => {
     if (me.data) setUser(me.data);
   }, [me.data, setUser]);
+
+  const startupError = token && !me.data ? setup.error?.message ?? me.error?.message ??
+    (setup.data?.needsSetup ? "Server setup required" : undefined) : undefined;
+  useEffect(() => {
+    reportStartupError(profile.id, startupError);
+    return () => reportStartupError(profile.id);
+  }, [profile.id, startupError]);
 
   function authenticated(user: User) {
     setUser(user);
@@ -68,8 +75,12 @@ function SessionRoot({ profile, focused }: { profile: MachineProfile; focused: b
     queryClient.setQueryData<SetupState>(["setup"], (current) => current ? { ...current, needsSetup: false } : current);
   }
 
-  const authenticatedHost = Boolean(token && me.data && !me.isError && !setup.data?.needsSetup);
-  if (authenticatedHost) return <><CatalogObserver />{focused && <Suspense fallback={<div className="empty-state">Loading Boosted?</div>}><AppShell /></Suspense>}</>;
+  const healthyPeer = useMesh((s) => Object.keys(s.hosts).find((id) => id !== profile.id && !s.hosts[id].offline));
+  useEffect(() => {
+    if (focused && healthyPeer && (setup.isError || me.isError) && !me.data) void useMachineStore.getState().setActive(healthyPeer);
+  }, [focused, healthyPeer, setup.isError, me.isError, me.data]);
+  const authenticatedHost = Boolean(token && me.data && !setup.data?.needsSetup);
+  if (authenticatedHost) return <><CatalogObserver />{focused && <Suspense fallback={<div className="empty-state">Loading Boosted…</div>}><AppShell /></Suspense>}</>;
   if (!focused) return null;
   if (setup.isPending || (token && me.isLoading)) return <div className="grid h-full place-items-center text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Connecting to {profile.name}…</div>;
 
@@ -84,10 +95,10 @@ function SessionRoot({ profile, focused }: { profile: MachineProfile; focused: b
     return <Unavailable profile={profile} message="This server needs its first administrator. Configure it from its local web or desktop app before connecting remotely." retry={() => void setup.refetch()} retrying={setup.isFetching} />;
   }
 
-  if (setup.data.needsSetup || !token || me.isError || !me.data) return <AuthScreen setup={setup.data} onAuthenticated={authenticated} />;
-
-  return <Suspense fallback={<div className="grid h-full place-items-center text-sm text-muted-foreground">Loading Boosted…</div>}><AppShell /></Suspense>;
+  return <AuthScreen setup={setup.data} onAuthenticated={authenticated} />;
 }
+
+let runtimeId = 0;
 
 function MachineBoundary({ profile, focused }: { profile: MachineProfile; focused: boolean }) {
   const token = useMachineStore((state) => state.tokens[profile.id]);
@@ -103,7 +114,7 @@ function MachineBoundary({ profile, focused }: { profile: MachineProfile; focuse
           state.profiles.some((p) => p.id === profile.id && p.baseUrl === profile.baseUrl) && window.dispatchEvent(event);
       },
     };
-    return { key: crypto.randomUUID(), services, queries: createWorkspaceQueryClient() };
+    return { key: ++runtimeId, services, queries: createWorkspaceQueryClient() };
   }, [profile.id, profile.baseUrl, token]);
   const pending = useRef(new Map<typeof runtime, ReturnType<typeof setTimeout>>());
   useEffect(() => {
@@ -125,8 +136,7 @@ function Bootstrap() {
   const hosts = useMesh((state) => state.hosts);
   const tokens = useMachineStore((state) => state.tokens);
   useEffect(() => {
-    if (!activeId || hosts[activeId] && !hosts[activeId].offline) return;
-    if (tokens[activeId] && !hosts[activeId]?.offline) return;
+    if (!activeId || tokens[activeId]) return;
     const other = profiles.find((p) => p.id !== activeId && tokens[p.id] && hosts[p.id] && !hosts[p.id].offline);
     if (other) void useMachineStore.getState().setActive(other.id);
   }, [activeId, hosts, profiles, tokens]);

@@ -1,4 +1,7 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { useMeshRows, openOnMachine } from "@/lib/mesh";
+import { MachineOrigin } from "@/components/machine-origin";
+import { useHostServices } from "@/lib/host-context";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, MessagesSquare, Bot, Check, ChevronDown, ChevronRight, CircleStop, ExternalLink, FileDiff, FolderOpen, GitBranch, History, ListChecks, ListTodo, LoaderCircle, Plus, RefreshCw, Send, TerminalSquare, UserRound, Wrench, X } from "lucide-react";
@@ -14,9 +17,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
-import { api as defaultApi } from "@/lib/api";
 import { useBoostedApiClient } from "@/lib/api-context";
-import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
 import { openExternalUrl } from "@/lib/runtime";
 import { useWorkspaceState } from "@/lib/workspace-state";
 import { reconcileTail, retainConcurrentHistory } from "@/lib/history";
@@ -76,8 +77,7 @@ function GitlabMarkdown({ taskId, issueUrl, content, className }: { taskId: stri
 }
 
 function GitlabDiscussion({ taskId, issueUrl }: { taskId: string; issueUrl: string }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
+  const { api } = useHostBindings();
   const activity = useQuery({ queryKey: ["task-source-activity", taskId], queryFn: () => api.taskSourceActivity(taskId) });
   return <section className="gitlab-discussion" aria-label="GitLab discussion">
     <header className="gitlab-discussion-header">
@@ -155,8 +155,7 @@ type ReplyToAgent = (name: string, agentId?: string) => void;
 const TimelineEvent = memo(function TimelineEvent({ event, saveCheckbox, onReply }: {
   event: TaskEvent; saveCheckbox?: SaveTaskCheckbox; onReply: ReplyToAgent;
 }) {
-  const host = useHostServices();
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { dispatch } = useHostBindings();
   if (["command", "command_output", "file_change", "provider_item"].includes(event.kind)) return <ToolEvent event={event} />;
   if (event.kind === "status_changed" || event.kind === "system") {
     return <div className="my-3 flex items-center gap-2 text-[11px] text-muted-foreground"><span className="h-px flex-1 bg-border" /><span>{textPayload(event)}</span><span className="h-px flex-1 bg-border" /></div>;
@@ -218,10 +217,7 @@ function chatTitle(prompt: string) {
 
 export function NewChatPanel() {
   const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, machinePreferenceKey, useAppStore, dispatch } = useHostBindings();
   const projectId = useAppStore((state) => state.selectedProjectId);
   const [prompt, setPrompt] = useWorkspaceState(`new-chat:${projectId ?? "none"}:draft`, "");
   const [model, setModel] = useState(() => localStorage.getItem(machinePreferenceKey("boosted.codex.model")) ?? "");
@@ -236,6 +232,7 @@ export function NewChatPanel() {
   const selectCodexChat = useAppStore((state) => state.selectCodexChat);
   const queryClient = useQueryClient();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const meshProjects = useMeshRows("projects", projects.data);
   const selectedProject = projects.data?.find((entry) => entry.id === projectId);
   const project = selectedProject?.repositoryAvailable === false ? undefined : selectedProject;
   const branches = useQuery({ queryKey: ["branches", projectId], queryFn: () => api.projectBranches(projectId!), enabled: Boolean(project) });
@@ -330,11 +327,11 @@ export function NewChatPanel() {
           <>
             <div className="new-task-context">
               <DropdownMenu>
-                <DropdownMenuTrigger asChild><button type="button" className="new-task-option" disabled={create.isPending || switchBranch.isPending}><span>{project.name}</span><ChevronDown /></button></DropdownMenuTrigger>
+                <DropdownMenuTrigger asChild><button type="button" className="new-task-option" disabled={create.isPending || switchBranch.isPending}><span>{project.name}</span><MachineOrigin /><ChevronDown /></button></DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-64">
                   <DropdownMenuLabel>Project</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={project.id} onValueChange={(id) => { const next = projects.data?.find((entry) => entry.id === id); if (next) selectProject(next); }}>
-                    {projects.data?.map((entry) => <DropdownMenuRadioItem key={entry.id} value={entry.id} disabled={entry.repositoryAvailable === false}><span className="truncate">{entry.name}</span></DropdownMenuRadioItem>)}
+                  <DropdownMenuRadioGroup value={JSON.stringify([host?.api.profileId ?? "", project.id])} onValueChange={(key) => { const next = meshProjects.find((entry) => entry.meshKey === key); if (next?.machineId) openOnMachine(next.machineId, { kind: "new-chat", project: next }); else if (next) selectProject(next); }}>
+                    {meshProjects.map((entry) => <DropdownMenuRadioItem key={entry.meshKey} value={entry.meshKey} disabled={entry.offline || entry.repositoryAvailable === false}><span className="truncate">{entry.name}</span><MachineOrigin name={entry.origin} /></DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -400,9 +397,7 @@ export function NewChatPanel() {
 }
 
 export function TaskPanel({ onClose }: { onClose?: () => void } = {}) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const client = useBoostedApiClient();
   const selectedTaskId = useAppStore((state) => state.selectedTaskId);
   const [message, setMessage] = useWorkspaceState(`task:${selectedTaskId ?? "none"}:draft`, "");

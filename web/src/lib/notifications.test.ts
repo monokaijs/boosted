@@ -69,7 +69,7 @@ describe("live notification mapping", () => {
     expect(content).toMatchObject({
       event: "taskReview",
       title: "Repair build",
-      data: { kind: "task", id: "task-1", url: "/?notification=task&notificationId=task-1" },
+      data: { kind: "task", id: "task-1", url: "/?notification=task&notificationId=task-1&machineId=machine-a" },
     });
   });
 
@@ -84,5 +84,5 @@ describe("live notification mapping", () => {
 it('builds agent reply notifications with agent navigation', async () => {
   const event = { sequence: 1, topic: 'assistant.message', data: { agentId: 'nova', messageId: 'reply-1', assistantName: 'Nova', content: 'The coding run needs your input.' } };
   const content = await buildNotificationForEvent(event, { profileId: 'machine-a' } as Parameters<typeof buildNotificationForEvent>[1]);
-  expect(content).toMatchObject({ event: 'agentMessage', title: 'Nova', body: 'The coding run needs your input.', data: { kind: 'agent', id: 'nova', url: '/?notification=agent&notificationId=nova' } });
+  expect(content).toMatchObject({ event: 'agentMessage', title: 'Nova', body: 'The coding run needs your input.', data: { kind: 'agent', id: 'nova', url: '/?notification=agent&notificationId=nova&machineId=machine-a' } });
 });

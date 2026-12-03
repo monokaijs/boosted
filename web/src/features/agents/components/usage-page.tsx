@@ -1,4 +1,4 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChartNoAxesCombined } from 'lucide-react';
@@ -6,7 +6,6 @@ import { useBoostedApiClient } from '@/lib/api-context';
 import { createGroupsApi } from '@/features/groups/api';
 import { SettingsSelect } from '@/components/settings-primitives';
 import { Button } from '@/components/ui/button';
-import { apiClient as defaultApiClient } from '../lib/api-client';
 import { chartCeiling, usageByDay, usageColor, type UsageMetric, type AgentUsage } from '../lib/usage';
 import './usage-page.css';
 
@@ -20,8 +19,7 @@ const height = 300;
 const plot = { left: 58, right: 740, top: 22, bottom: 260 };
 
 export function UsagePage({ embedded = false, groupId, groups = false }: { embedded?: boolean; groupId?: string; groups?: boolean }) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const client = useBoostedApiClient();
   const groupApi = useMemo(() => createGroupsApi(client), [client]);
   const rooms = useQuery({ queryKey: ['groups'], queryFn: groupApi.list, enabled: groups, staleTime: 30_000 });

@@ -69,7 +69,7 @@ describe("machine registry", () => {
       createdAt: "2026-08-31T00:00:00.000Z",
     };
     await useMachineStore.getState().addProfile(remote, "remote-token");
-    expect(useMachineStore.getState()).toMatchObject({ activeId: "remote" });
+    expect(useMachineStore.getState()).toMatchObject({ activeId: local.id });
     expect(useMachineStore.getState().tokens).toMatchObject({ [local.id]: "local-token", remote: "remote-token" });
     await expect(useMachineStore.getState().addProfile({ ...remote, id: "duplicate" }, "token")).rejects.toThrow("already saved");
 
@@ -83,4 +83,40 @@ describe("machine registry", () => {
     expect(useMachineStore.getState().tokens[local.id]).toBe("local-token");
     expect(localStorage.getItem(machineScopedKey("remote", "boosted.project"))).toBeNull();
   });
+  it("requires a fresh login for a changed origin and invalidates the old identity", async () => {
+    const { useMachineStore, machineScopedKey } = await import("@/lib/machines");
+    const { getMachineApiClient } = await import("@/lib/api");
+    const { initialize, setToken, updateProfile } = useMachineStore.getState();
+    await initialize();
+    const previous = useMachineStore.getState().profiles[0];
+    await setToken(previous.id, "old-session");
+    const oldClient = getMachineApiClient(previous);
+    const update = { name: previous.name, baseUrl: "https://new-host.test" };
+    await expect(updateProfile(previous.id, update)).rejects.toThrow("Sign in");
+    sessionStorage.setItem(machineScopedKey(previous.id, "draft"), "old draft");
+    await updateProfile(previous.id, update, "new-session");
+    const next = useMachineStore.getState().profiles[0];
+    expect(next.id).not.toBe(previous.id);
+    expect(next.isBootstrap).toBeFalsy();
+    expect(useMachineStore.getState().tokens).toEqual({ [next.id]: "new-session" });
+    expect(sessionStorage.getItem(machineScopedKey(previous.id, "draft"))).toBeNull();
+    await expect(oldClient.projects()).rejects.toThrow("session has changed");
+  });
+
+  it("ignores a delayed 401 from the previous login", async () => {
+    const { useMachineStore } = await import("@/lib/machines");
+    const { getMachineApiClient } = await import("@/lib/api");
+    const { initialize, setToken } = useMachineStore.getState();
+    await initialize();
+    const profile = useMachineStore.getState().profiles[0];
+    await setToken(profile.id, "old-session");
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { finish = resolve; }));
+    const pending = getMachineApiClient(profile).me();
+    await setToken(profile.id, "replacement");
+    finish(new Response("{}", { status: 401 }));
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(useMachineStore.getState().tokens[profile.id]).toBe("replacement");
+  });
+
 });

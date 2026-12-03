@@ -5,7 +5,7 @@ import { useAppStore } from '@/lib/store';
 
 const mock = vi.hoisted(() => ({ api: { profileId: 'machine-a', webSocket: () => 'ws://localhost/api/v1/ws' }, notify: vi.fn() }));
 vi.mock('@/lib/api-context', () => ({ useBoostedApiClient: () => mock.api }));
-vi.mock('@/lib/api', () => ({ getToken: () => 'test-session' }));
+import { useMachineStore } from '@/lib/machines';
 vi.mock('@/lib/notifications', () => ({ notifyForLiveEvent: mock.notify }));
 import { useLiveEvents } from '@/hooks/use-live-events';
 import { useNotificationNavigation } from '@/hooks/use-notification-navigation';
@@ -16,7 +16,7 @@ class TestSocket extends EventTarget {
   close = vi.fn();
   constructor() { super(); TestSocket.instances.push(this); }
 }
-beforeEach(() => { TestSocket.instances = []; vi.stubGlobal('WebSocket', TestSocket); window.history.replaceState({}, '', '/'); });
+beforeEach(() => { useMachineStore.setState({ tokens: { 'machine-a': 'test-session' } }); TestSocket.instances = []; vi.stubGlobal('WebSocket', TestSocket); window.history.replaceState({}, '', '/'); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('group live integration', () => {

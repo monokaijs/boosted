@@ -1,7 +1,6 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useEffect, useImperativeHandle, useRef, useState, type Dispatch, type Ref, type SetStateAction } from "react"
 import { ArrowUp, LoaderCircle, Plus } from "lucide-react"
-import { machinePreferenceKey as defaultMachinePreferenceKey } from "@/lib/store"
 import type { AssistantAttachment } from "@/features/agents/types/assistant"
 import { assistantAttachmentsFromFiles, checkAssistantAttachmentLimits, pastedImages } from "@/features/agents/lib/assistant-attachments"
 import { AssistantAttachmentList } from "./assistant-attachment-list"
@@ -21,8 +20,7 @@ type AssistantComposerProps = {
 }
 
 export function AssistantComposer({ ref, agentId, assistantName, canSend, onSend, onError }: AssistantComposerProps) {
-  const host = useHostServices();
-  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const { machinePreferenceKey } = useHostBindings();
   const [storageKey] = useState(() => machinePreferenceKey(`boosted-agent-draft-${agentId}`))
   const [draft, setDraft] = useState(() => {
     try { return window.sessionStorage.getItem(storageKey) ?? "" }

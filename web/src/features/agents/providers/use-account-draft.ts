@@ -1,10 +1,6 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import {
-  apiClient as defaultApiClient,
-  type ProviderAccountResponse,
-  type ProviderDefinitionResponse,
-} from "@/features/agents/lib/api-client"
+import { type ProviderAccountResponse, type ProviderDefinitionResponse } from "@/features/agents/lib/api-client";
 import {
   composerReasoningEffortValue,
   defaultRuntimeDefaultValue,
@@ -72,8 +68,7 @@ export function useAccountDraft(
   onAccountChange: (account: ProviderAccountResponse) => void,
   onAccountDelete: (accountId: string) => void,
 ) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const support = useMemo(() => accountFieldSupport(provider), [provider])
   const [values, setValues] = useState(() => readDraft(account, provider))
   const [baseline, setBaseline] = useState(values)

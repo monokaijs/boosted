@@ -1,15 +1,13 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { reconcileTail, mergeHistory, retainConcurrentHistory } from "@/lib/history"
 import { useOlderHistory } from "@/hooks/use-older-history"
 import { HistoryLoadingSkeleton } from "@/components/history-loading-skeleton"
 import { conversationQueryOptions } from "@/lib/query-client"
-import { enqueueWorkspaceOperation as defaultEnqueueWorkspaceOperation, useWorkspaceState, useWorkspaceStore as defaultUseWorkspaceStore } from "@/lib/workspace-state"
+import { useWorkspaceState } from "@/lib/workspace-state";
 import { LoaderCircle, MessageSquarePlus, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react"
 import type { AssistantAttachment, AssistantState } from "@/features/agents/types/assistant"
-import { apiClient as defaultApiClient } from "@/features/agents/lib/api-client"
-import { api as defaultApi } from "@/lib/api"
 import { MarkdownContent } from "@/features/agents/components/session/chat-markdown"
 import type { SessionShellState } from "@/features/agents/components/session/session-shell"
 import { cn } from "@/lib/utils"
@@ -28,12 +26,7 @@ const suggestions = [
 ]
 
 export function AssistantPage({ shell, agentId }: { shell: SessionShellState; agentId: string }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const apiClient = host?.apiClient ?? defaultApiClient;
-  const enqueueWorkspaceOperation = host?.workspace.enqueueWorkspaceOperation ?? defaultEnqueueWorkspaceOperation;
-  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, apiClient, dispatch, workspace: { enqueueWorkspaceOperation, useWorkspaceStore } } = useHostBindings();
   const queryClient = useQueryClient()
   const workspaceGeneration = useWorkspaceStore((workspace) => workspace.generation)
   const snapshot = useQuery({

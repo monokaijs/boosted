@@ -1,4 +1,4 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { MessageSquare } from "lucide-react"
 import type { AssistantAction } from "@/features/agents/types/assistant"
 import type { SessionShellState } from "./session-shell"
@@ -10,8 +10,7 @@ export function spawnedChatTitle(chats: readonly { id: string; title?: string | 
 }
 
 export function SpawnedChatLinks({ actions, shell, onOpenChat }: { actions: AssistantAction[]; shell?: SessionShellState; onOpenChat?: (chatId: string) => void }) {
-  const host = useHostServices();
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { dispatch } = useHostBindings();
   const chats = actions.filter(isChatActionVisible).filter((action, index, spawned) => spawned.findIndex((other) => other.chatId === action.chatId) === index)
   if (!chats.length) return null
   return <div className="flex w-fit min-w-0 max-w-[88%] flex-col items-start gap-1">

@@ -1,8 +1,8 @@
-import { useHostServices } from "@/lib/host-context";
+import { MachineOrigin } from "@/components/machine-origin";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useBoostedApiClient } from '@/lib/api-context';
-import { apiClient as defaultApiClient } from '@/features/agents/lib/api-client';
 import { AgentAvatar } from '@/features/agents/components/session/agent-avatar';
 import { Button } from '@/components/ui/button';
 import { MultiSelect, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -14,8 +14,7 @@ import type { GroupMemberRole, GroupRole, GroupState } from './types';
 export function GroupDialog({ open, onOpenChange, initial, onCreated }: {
   open: boolean; onOpenChange(open: boolean): void; initial?: GroupState; onCreated?(group: GroupState): void;
 }) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const client = useBoostedApiClient();
   const groups = useMemo(() => createGroupsApi(client), [client]);
   const queryClient = useQueryClient();
@@ -75,7 +74,7 @@ export function GroupDialog({ open, onOpenChange, initial, onCreated }: {
     <div className="group-field"><label htmlFor={projectSelectId}>Project</label>
       <Select value={projectId || '__no_project__'} disabled={busy} onValueChange={(value) => setProjectId(value === '__no_project__' ? '' : value)}>
         <SelectTrigger id={projectSelectId}><SelectValue /></SelectTrigger>
-        <SelectContent><SelectItem value="__no_project__">No project</SelectItem>{projects.data?.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}</SelectContent>
+        <SelectContent><SelectItem value="__no_project__">No project</SelectItem>{projects.data?.map((project) => <SelectItem key={project.id} value={project.id}>{project.name} <MachineOrigin /></SelectItem>)}</SelectContent>
       </Select>
     </div>
     {(error || agents.error || projects.error) && <p role="alert" className="text-sm text-destructive">{error ?? agents.error?.message ?? projects.error?.message}</p>}

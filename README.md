@@ -26,11 +26,13 @@ The first browser visit creates the administrator. The admin then creates member
 
 Zustand owns workspace selections and transient UI state; React Query owns server snapshots and transcripts. Drafts, chat settings, pending agent messages, and chat-list controls survive view switches. The workspace WebSocket updates cached conversations even while their panels are unmounted, and reconnecting invalidates snapshots to recover missed events.
 
-Cached queries stay fresh for 30 seconds by default and expire after two minutes without observers. Inactive conversation caches retain at most eight histories and approximately 16 MiB of text; this is a cache budget, not a total heap limit. Active views and in-flight queries are protected. Transient UI values use a 128-entry eviction target that protects mounted controls and pending deliveries. Switching machines or signing out clears the transient workspace, and machine disposal releases its query cache.
+Cached queries stay fresh for 30 seconds by default and expire after two minutes without observers. Inactive conversation caches retain at most eight histories and approximately 16 MiB of text; this is a cache budget, not a total heap limit. Active views and in-flight queries are protected. Transient UI values use a 128-entry eviction target that protects mounted controls and pending deliveries. Each signed-in host retains its own drafts and query cache while you browse other hosts. Signing out releases that host’s workspace.
 
 ## Machine connections
 
-The web/PWA and desktop frontends can save multiple Boosted servers and switch between them from the machine selector or **Settings → Connections**. A connection has its own session and workspace state; switching replaces the whole active workspace, and Boosted never polls or combines data from saved machines.
+The desktop app and PWA show one workspace for all machines saved on this device. Chats and projects display their machine alias in lists, pickers, and detail headers. **All machines** filters the directory. Opening an item routes directly to its host. When starting work, choose a machine and checkout. Boards, agents, groups, and scheduled follow-ups are also available across connected machines. Each machine owns its files, commands, approvals, and provider accounts.
+
+Use **Settings → Connections** to add a server, rename it, or sign out of it. Under **Settings → Providers**, choose the execution machine before connecting a provider. Its Codex or Claude runtime owns the sign-in and token refresh. Other clients signed into that Boosted machine can use the configured account. Each browser or desktop installation keeps its own saved connections.
 
 When adding a machine, enter its local alias, URL, and account credentials. A scheme-less host such as `office-pc.local` becomes `http://office-pc.local:4782`; explicit HTTP/HTTPS schemes and ports are preserved. The server must already have its first administrator. Only the automatically generated local browser or desktop connection can perform first-run setup.
 

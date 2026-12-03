@@ -1,4 +1,4 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -30,9 +30,8 @@ import { WorkspaceAttachment, WorkspaceFileProvider } from "@/components/assista
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useBoostedApiClient } from "@/lib/api-context";
-import { pinWorkspaceValue as defaultPinWorkspaceValue, useWorkspaceState, useWorkspaceStore as defaultUseWorkspaceStore } from "@/lib/workspace-state";
+import { useWorkspaceState } from "@/lib/workspace-state";
 import { chatActivity, setCachedChatStatus } from "@/lib/codex-chat-status";
-import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { CodexAccessOption, CodexAttachment, CodexChatMessage, CodexChatThread, CodexCollaborationMode, CodexFileChange, MessageAttachment } from "@/lib/types";
 import "./chat-panel.css";
 import "./codex-chat-panel.css";
@@ -215,12 +214,10 @@ function ChangeStats({ additions, deletions }: { additions: number; deletions: n
 }
 
 function useOpenChangesPanel() {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { useAppStore, dispatch } = useHostBindings();
   return (path?: string, diff?: string) => {
-  useAppStore.getState().openGitDiff(path ? { path, staged: false, ...(diff ? { diff } : {}) } : undefined);
-  dispatch(new CustomEvent("boosted:open-panel", { detail: "git" }));
+    useAppStore.getState().openGitDiff(path ? { path, staged: false, ...(diff ? { diff } : {}) } : undefined);
+    dispatch(new CustomEvent("boosted:open-panel", { detail: "git" }));
   };
 }
 
@@ -610,9 +607,7 @@ function createClientMessageId() {
 }
 
 function CodexDraftSync({ runtime, sessionKey }: { runtime: AssistantRuntime; sessionKey: string }) {
-  const host = useHostServices();
-  const pinWorkspaceValue = host?.workspace.pinWorkspaceValue ?? defaultPinWorkspaceValue;
-  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
+  const { workspace: { pinWorkspaceValue, useWorkspaceStore } } = useHostBindings();
   useEffect(() => {
     const composer = runtime.thread.composer;
     const key = `${sessionKey}:draft`;
@@ -668,11 +663,7 @@ const CodexTranscript = memo(function CodexTranscript({ chat, runtimeDefaults, o
   runtimeDefaults: CodexChatThread["runtimeDefaults"];
   onThreadChange?: (threadId: string) => void;
 }) {
-  const host = useHostServices();
-  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { machinePreferenceKey, useAppStore, dispatch, workspace: { useWorkspaceStore } } = useHostBindings();
   const api = useBoostedApiClient();
   const queryClient = useQueryClient();
   const selectCodexChat = useAppStore((state) => state.selectCodexChat);

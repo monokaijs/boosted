@@ -1,12 +1,11 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, LogIn, Plus, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "@/components/settings-primitives";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
-import { apiClient as defaultApiClient, type ProviderAccountResponse, type ProviderDefinitionResponse } from "./lib/api-client";
+import { type ProviderAccountResponse, type ProviderDefinitionResponse } from "./lib/api-client";
 import { readRecordString } from "./lib/session";
 import { ProviderGlyph, ProviderStatusBadge } from "./components/session/provider-icons";
 import { ProviderQuotaProvider, useProviderQuotas } from "./components/session/provider-quota-context";
@@ -25,9 +24,7 @@ export function ProvidersSettings() {
 type ConnectState = { open: boolean; accountId?: string | null; providerId?: string | null };
 
 function ProvidersPage() {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { apiClient, useAppStore } = useHostBindings();
   const queryClient = useQueryClient();
   const readOnly = useAppStore((state) => state.user?.role !== "admin");
   const providers = useQuery({ queryKey: ["providers"], queryFn: apiClient.providers.list });

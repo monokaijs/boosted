@@ -1,11 +1,12 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { MachineOrigin } from "@/components/machine-origin";
 import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, KeyRound, LoaderCircle, LogIn, MonitorSmartphone, RotateCcw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { ProviderGlyph } from "@/features/agents/components/session/provider-icons"
-import { apiClient as defaultApiClient, type AccountAuthMode, type ProviderAccountResponse, type ProviderDefinitionResponse } from "@/features/agents/lib/api-client"
+import { type AccountAuthMode, type ProviderAccountResponse, type ProviderDefinitionResponse } from "@/features/agents/lib/api-client";
 import { readError, readRecordString } from "@/features/agents/lib/session"
 import { cn } from "@/lib/utils"
 import { useAccountSignIn } from "./use-account-sign-in"
@@ -57,8 +58,7 @@ export function ConnectAccountDialog({
   onConnected(account: ProviderAccountResponse): void | Promise<void>
   onConfigure(id: string): void
 }) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const [step, setStep] = useState<Step>("provider")
   const [providerId, setProviderId] = useState<string | null>(null)
   const [method, setMethod] = useState<AccountAuthMode | null>(null)
@@ -328,7 +328,7 @@ function SignInProgress({ providerId, signIn, creating }: { providerId: string; 
     return (
       <div className="provider-signin-wait" role="status">
         <LoaderCircle className="size-4 animate-spin" />
-        <span>A Claude sign-in window opened in the browser on the computer running Boosted. Finish signing in there; this updates on its own.</span>
+        <span>A Claude sign-in window opened in the browser on the computer running Boosted <MachineOrigin />. Finish signing in there; this updates on its own.</span>
       </div>
     )
   }

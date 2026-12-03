@@ -1,16 +1,14 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitBranch, LoaderCircle, Pencil, Plus, Trash2 } from "lucide-react";
-import { api as defaultApi } from "@/lib/api";
 import type { GitlabConnection } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "@/components/settings-primitives";
 
 export function GitlabConnectionsSettings() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
+  const { api } = useHostBindings();
   const queryClient = useQueryClient();
   const connections = useQuery({ queryKey: ["gitlab-connections"], queryFn: api.gitlabConnections });
   const [editing, setEditing] = useState<string>();

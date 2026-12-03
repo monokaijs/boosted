@@ -1,4 +1,6 @@
 import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { HostSettings } from "@/components/mesh-controls";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChartNoAxesCombined, Bell, Code2, ExternalLink, GitBranch, Globe2, LoaderCircle, ChevronRight, Palette, Pencil, Plug, Plus, RefreshCw, Search, Server, Settings2, Shield, Trash2, UserPlus, Users, X } from "lucide-react";
@@ -8,10 +10,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { api as defaultApi } from "@/lib/api";
 import { defaultNotificationSettings, notificationEventDefinitions, notificationPermission, readNotificationSettings, requestNotificationPermission, showTestNotification, writeNotificationSettings, type PwaNotificationSettings } from "@/lib/notifications";
-import { useMachineStore } from "@/lib/machines";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
+
 import { useThemeStore, type ThemePreference } from "@/lib/theme";
 import { isTauriRuntime } from "@/lib/runtime";
 import { refreshWebApp } from "@/lib/web-update";
@@ -49,7 +49,7 @@ const sectionGroups: { label: string; sections: { id: Section; label: string; ic
 ];
 
 function ConnectionsSettings() {
-  return <div className="settings-content"><SettingsSection title="Saved machines" description="Connect to a Boosted server and switch between your machines."><ConnectionsManager embedded /></SettingsSection><p className="settings-note">Each machine keeps its own accounts, repositories, and settings.</p></div>;
+  return <div className="settings-content"><SettingsSection title="Saved machines" description="Manage the servers in this device’s workspace."><ConnectionsManager embedded /></SettingsSection><p className="settings-note">Each machine keeps its own accounts, repositories, and settings.</p></div>;
 }
 
 function AppearanceSettings() {
@@ -66,9 +66,7 @@ function AppearanceSettings() {
 }
 
 function GlobalWebSettings() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const user = useAppStore((state) => state.user);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["global-settings"], queryFn: api.globalSettings });
@@ -115,9 +113,7 @@ function GlobalWebSettings() {
 }
 
 export function ProjectSettingsContent() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const projectId = useAppStore((state) => state.selectedProjectId);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const project = projects.data?.find((entry) => entry.id === projectId);
@@ -132,15 +128,13 @@ export function ProjectSettingsContent() {
 }
 
 export function ProjectIntegrationsContent() {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { useAppStore } = useHostBindings();
   const projectId = useAppStore((state) => state.selectedProjectId);
   return projectId ? <div className="settings-content"><IntegrationsSettings key={projectId} embedded /></div> : <div className="settings-content"><p className="settings-empty">Open a project to manage its integrations.</p></div>;
 }
 
 function NotificationSettings() {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { useAppStore } = useHostBindings();
   const machineId = useAppStore((state) => state.activeMachineId);
   const [settings, setSettings] = useState<PwaNotificationSettings>({ ...defaultNotificationSettings, events: [...defaultNotificationSettings.events] });
   const [permission, setPermission] = useState(notificationPermission);
@@ -219,15 +213,14 @@ function NotificationSettings() {
 }
 
 export function ApplicationSettings() {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const update = useAppUpdateState();
+  const { useAppStore } = useHostBindings();
+  const api = useHostServices()?.api;
+  const update = useAppUpdateState(api);
   const [refreshingUi, setRefreshingUi] = useState(false);
   const [uiUpdateError, setUiUpdateError] = useState<string>();
   const user = useAppStore((state) => state.user);
-  const machineId = useMachineStore((state) => state.activeId);
   const isAdmin = user?.role === "admin";
-  useEffect(() => { void refreshAppUpdateAvailability(); }, [machineId]);
+  useEffect(() => { void refreshAppUpdateAvailability(api); }, [api]);
   const progress = formatUpdateProgress(update);
   const busy = ["checking", "downloading", "installing", "restarting"].includes(update.phase);
   async function forceUpdateUi() {
@@ -261,7 +254,7 @@ export function ApplicationSettings() {
     <SettingsSection title="Software updates" description="One update for the selected machine: the app, backend, and web UI. Boosted restarts and refreshes this window when ready.">
       <SettingsGroup>
         <SettingsRow label="Installed version" description={update.lastCheckedAt ? `Last checked ${relativeTime(update.lastCheckedAt)} ago` : "Updates are checked on this machine."}><code>{update.currentVersion ?? "Reading version…"}</code></SettingsRow>
-        <SettingsRow label="Update Boosted" description="Update the app, backend, and browser UI together."><Button size="sm" disabled={!isAdmin || busy || refreshingUi || (!update.supported && update.phase !== "error")} onClick={() => void checkAndInstallAppUpdate()}>{busy ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{busy ? "Updating…" : "Update Boosted"}</Button></SettingsRow>
+        <SettingsRow label="Update Boosted" description="Update the app, backend, and browser UI together."><Button size="sm" disabled={!isAdmin || busy || refreshingUi || (!update.supported && update.phase !== "error")} onClick={() => void checkAndInstallAppUpdate(api)}>{busy ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{busy ? "Updating…" : "Update Boosted"}</Button></SettingsRow>
       </SettingsGroup>
       <div role="status" aria-live="polite" className="settings-note">{status}</div>
       {progress !== undefined && <progress className="settings-progress" aria-label="Update download progress" value={progress} max={100} />}
@@ -341,9 +334,7 @@ function DiscoveryTargetOption({ target, selected, onToggle }: { target: Discove
 }
 
 export function IntegrationsSettings({ embedded = false }: { embedded?: boolean } = {}) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const projectId = useAppStore((state) => state.selectedProjectId);
   const queryClient = useQueryClient();
   const [installing, setInstalling] = useState<Integration["provider"]>();
@@ -701,9 +692,7 @@ export function IntegrationsSettings({ embedded = false }: { embedded?: boolean 
 }
 
 function TeamSettings() {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const user = useAppStore((state) => state.user);
   const queryClient = useQueryClient();
   const [username, setUsername] = useState("");
@@ -786,15 +775,15 @@ export function SettingsPage({ section: requestedSection, onSectionChange, onBac
       </> : <>
       <div className="settings-page-heading"><span className="settings-scope-label">{scope} settings</span><h1 ref={headingRef} tabIndex={-1}>{selected.label === "General" ? "Workspace" : selected.label}</h1><p>{sectionDescriptions[section]}</p></div>
       <Suspense fallback={<div className="settings-content"><p role="status" className="settings-note">Loading settings…</p></div>}><div key={section}>
-        {section === "providers" && <ProvidersSettings />}
-        {section === "usage" && <UsageSettings />}
+        {section === "providers" && <HostSettings><ProvidersSettings /></HostSettings>}
+        {section === "usage" && <HostSettings><UsageSettings /></HostSettings>}
         {section === "connections" && <ConnectionsSettings />}
         {section === "appearance" && <AppearanceSettings />}
-        {section === "notifications" && <NotificationSettings />}
-        {section === "web" && <GlobalWebSettings />}
-        {section === "application" && <ApplicationSettings />}
-        {section === "team" && <TeamSettings />}
-        {section === "integrations" && <GitlabConnectionsSettings />}
+        {section === "notifications" && <HostSettings><NotificationSettings /></HostSettings>}
+        {section === "web" && <HostSettings><GlobalWebSettings /></HostSettings>}
+        {section === "application" && <HostSettings><ApplicationSettings /></HostSettings>}
+        {section === "team" && <HostSettings><TeamSettings /></HostSettings>}
+        {section === "integrations" && <HostSettings><GitlabConnectionsSettings /></HostSettings>}
       </div></Suspense>
       </>}
     </div>

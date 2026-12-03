@@ -1,12 +1,11 @@
-import { useHostServices } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
 import { useCallback, useEffect, useRef, useState } from "react"
-import { apiClient as defaultApiClient, type ProviderAccountResponse, type ProviderModelListResponse } from "@/features/agents/lib/api-client"
+import { type ProviderAccountResponse, type ProviderModelListResponse } from "@/features/agents/lib/api-client";
 
 const emptyModelOptions: ProviderModelListResponse["data"] = []
 
 export function useProviderModels(account: ProviderAccountResponse | null, enabled: boolean) {
-  const host = useHostServices();
-  const apiClient = host?.apiClient ?? defaultApiClient;
+  const { apiClient } = useHostBindings();
   const [catalog, setCatalog] = useState<{ accountId: string; data: ProviderModelListResponse["data"] } | null>(null)
   const [fetchState, setFetchState] = useState<{ accountId: string; loading: boolean; error: string | null } | null>(null)
   const accountId = account?.id

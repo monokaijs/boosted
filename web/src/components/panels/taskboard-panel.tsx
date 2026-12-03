@@ -1,4 +1,7 @@
-import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { useHostBindings } from "@/lib/use-host-bindings";
+import { openOnMachine, useMeshRows, type MeshRow } from "@/lib/mesh";
+import { MachineOrigin } from "@/components/machine-origin";
+import { useHostServices } from "@/lib/host-context";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DndContext, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
@@ -8,9 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api as defaultApi } from "@/lib/api";
 import { boardColumns, taskStatusMeta } from "@/lib/status";
-import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { Project, Task, TaskStatus } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
 import "./taskboard-panel.css";
@@ -28,9 +29,7 @@ function taskKey(task: Task) {
 }
 
 function BoardCard({ task }: { task: Task }) {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { useAppStore, dispatch } = useHostBindings();
   const selectTask = useAppStore((state) => state.selectTask);
   const drag = useDraggable({ id: task.id, data: { task } });
   const style = { transform: CSS.Translate.toString(drag.transform) };
@@ -80,9 +79,7 @@ function BoardColumn({ column, tasks }: { column: typeof boardColumns[number]; t
 }
 
 function TaskListRow({ task }: { task: Task }) {
-  const host = useHostServices();
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { useAppStore, dispatch } = useHostBindings();
   const selectTask = useAppStore((state) => state.selectTask);
   const selectedTaskId = useAppStore((state) => state.selectedTaskId);
   const column = boardColumns.find((entry) => columnHasStatus(entry, task.status)) ?? boardColumns[0];
@@ -144,10 +141,7 @@ function TaskToolbar({ search, onSearchChange, filter, onFilterChange }: {
 }
 
 function TaskCollectionPanel({ detailOpen = false }: { detailOpen?: boolean }) {
-  const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
-  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  const { api, useAppStore, dispatch } = useHostBindings();
   const projectId = useAppStore((state) => state.selectedProjectId);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TaskFilter>("all");
@@ -189,27 +183,27 @@ export function TasksPanel({ detailOpen = false }: { detailOpen?: boolean }) {
   return <TaskCollectionPanel detailOpen={detailOpen} />;
 }
 
-function openBoard(project: Project) {
-  useAppStore.getState().selectProject(project);
-  window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "tasks" }));
-}
-
 export function BoardsPanel() {
   const host = useHostServices();
-  const api = host?.api ?? defaultApi;
-  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const { api, useAppStore } = useHostBindings();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const selectedProjectId = useAppStore((state) => state.selectedProjectId);
+  const rows = useMeshRows("projects", projects.data);
+  function openBoard(project: MeshRow<Project>) {
+    if (project.machineId) { openOnMachine(project.machineId, { kind: "project", project }); return; }
+    useAppStore.getState().selectProject(project);
+    window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "tasks" }));
+  }
   return <div className="full-page-scroll boards-directory"><div className="page-content">
     <header className="page-heading"><div><h1>Boards</h1><p>Choose a project task board.</p></div></header>
     {projects.isPending && <div className="px-3 py-10 text-center text-xs text-muted-foreground">Loading boards…</div>}
     {projects.error && <div role="alert" className="px-3 py-8 text-center text-xs text-destructive">{projects.error.message}<Button variant="ghost" size="sm" onClick={() => void projects.refetch()}>Try again</Button></div>}
-    <ul className="boards-list">{projects.data?.map((project) => <li key={project.id}><button className={cn("boards-list-row", selectedProjectId === project.id && "is-current")} onClick={() => openBoard(project)}>
+    <ul className="boards-list">{rows.map((project) => <li key={project.meshKey}><button disabled={project.offline} className={cn("boards-list-row", (!project.machineId || project.machineId === host?.api.profileId) && selectedProjectId === project.id && "is-current")} onClick={() => openBoard(project)}>
       <ProjectAvatar project={project} className="project-page-icon" />
-      <span><strong>{project.name}</strong><small>{project.repoPath}</small></span>
-      <em>{selectedProjectId === project.id ? "Current" : ""}</em>
+      <span><strong>{project.name}</strong><MachineOrigin name={project.origin} offline={project.offline} /><small>{project.repoPath}</small></span>
+      <em>{(!project.machineId || project.machineId === host?.api.profileId) && selectedProjectId === project.id ? "Current" : ""}</em>
       <ArrowRight />
     </button></li>)}</ul>
-    {projects.data?.length === 0 && <div className="page-empty"><Columns3 /><h2>No boards yet</h2><p>Open a project to create its task board.</p></div>}
+    {!rows.length && projects.isSuccess && <div className="page-empty"><Columns3 /><h2>No boards yet</h2><p>Open a project to create its task board.</p></div>}
   </div></div>;
 }
