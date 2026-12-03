@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.sessionStorage.clear()
   apiMock.read.mockResolvedValue(initial)
-  apiMock.accounts.mockResolvedValue([{ id: "account", status: "CONNECTED" }])
+  apiMock.accounts.mockResolvedValue([{ id: "account", providerId: "codex", status: "CONNECTED" }])
   apiMock.send.mockResolvedValue({ ...initial, updatedAt: "2026-10-02T00:00:03.000Z" })
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { onResize = callback }
@@ -52,6 +52,13 @@ async function renderConversation() {
   Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 })
   return { ...result, scroller }
 }
+
+it("enables the agent composer with only a connected Claude account", async () => {
+  apiMock.accounts.mockResolvedValue([{ id: "claude-account", providerId: "claude", status: "CONNECTED" }])
+  await renderConversation()
+  fireEvent.change(screen.getByRole("textbox", { name: "Message Pock" }), { target: { value: "Hello Claude" } })
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
+})
 
 it("reopens cached conversations with their draft and retryable outbox", async () => {
   apiMock.send.mockRejectedValueOnce(new Error("Offline"))

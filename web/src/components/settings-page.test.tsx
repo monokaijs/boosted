@@ -159,86 +159,159 @@ describe("settings page", () => {
     }
   });
 
-  it("edits provider defaults inline and saves the chosen permissions", async () => {
+  it("edits account settings, tracks unsaved changes and saves the chosen permissions", async () => {
     renderPage("providers");
     fireEvent.click(await screen.findByRole("button", { name: /Work account/ }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const name = await screen.findByRole("textbox", { name: "Account name" });
     await waitFor(() => expect(name).toHaveValue("Work account"));
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     fireEvent.change(name, { target: { value: "Personal account" } });
+    expect(screen.getByText("You have unsaved changes.")).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Access" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "Full access" }));
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "Model A" }));
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Use provider model preset" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Use default model" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(mocks.updateAccount).toHaveBeenCalledWith("account-a", expect.objectContaining({ displayName: "Personal account", runtimeDefaults: expect.objectContaining({ permissionMode: "fullAccess" }) })));
     expect(mocks.updateAccount.mock.calls[0][1].runtimeDefaults).not.toHaveProperty("model");
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "All accounts" }));
     expect(await screen.findByRole("button", { name: /Personal account/ })).toBeInTheDocument();
   });
 
-  it("adds Claude accounts and supports web or API-key authentication", async () => {
-    const claudeProvider = { id: "claude", label: "Anthropic Claude", icon: "claude", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }, { key: "reasoningEffort" }, { key: "permissionMode" }], accountFields: [{ key: "claudeHome" }], defaultSettings: { accountsHome: "/isolated/claude", sharedChatHome: "~/.claude" } };
-    const claudeAccount = { ...account, id: "claude-a", providerId: "claude", displayName: "Claude Max", settings: { claudeHome: "/isolated/claude-a" }, lastAuthMode: "web", runtimeDefaults: { permissionMode: "askForApproval" } };
+  it("discards unsaved account edits and removes an account only after confirmation", async () => {
+    renderPage("providers");
+    fireEvent.click(await screen.findByRole("button", { name: /Work account/ }));
+    const name = await screen.findByRole("textbox", { name: "Account name" });
+    fireEvent.change(name, { target: { value: "Scratch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(name).toHaveValue("Work account");
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    expect(mocks.deleteAccount).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove account" }));
+    await waitFor(() => expect(mocks.deleteAccount).toHaveBeenCalledWith("account-a"));
+    expect(await screen.findByText("No accounts yet")).toBeInTheDocument();
+  });
+
+  it("connects a Codex account with a device code and picks up the finished sign-in", async () => {
+    mocks.accounts.mockResolvedValue([]);
+    mocks.authenticateAccount.mockResolvedValue({ accountId: "new-codex", status: "AUTHENTICATING", authMode: "device", verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234" });
+    mocks.getAccount.mockResolvedValue({ ...account, id: "new-codex", displayName: "dev@example.com", status: "CONNECTED", authState: { email: "dev@example.com", planType: "plus" } });
+    renderPage("providers");
+    expect(await screen.findByText("No accounts yet")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Connect account" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(mocks.createAccount).toHaveBeenCalledWith({ providerId: "codex" }));
+    await waitFor(() => expect(mocks.authenticateAccount).toHaveBeenCalledWith("new-codex", undefined));
+    expect(await within(dialog).findByLabelText("One-time code")).toHaveTextContent("ABCD-1234");
+    expect(within(dialog).getByRole("link", { name: /Open auth\.openai\.com/ })).toHaveAttribute("href", "https://auth.openai.com/codex/device");
+    fireEvent.focus(window);
+    expect(await within(dialog).findByRole("heading", { name: "Account connected" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Plus plan", { exact: false })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(mocks.deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it("removes an account that was created but never connected when the wizard is cancelled", async () => {
+    mocks.accounts.mockResolvedValue([]);
+    mocks.authenticateAccount.mockResolvedValue({ accountId: "new-codex", status: "AUTHENTICATING", authMode: "device", verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234" });
+    mocks.getAccount.mockResolvedValue({ ...account, id: "new-codex", status: "AUTHENTICATING" });
+    renderPage("providers");
+    expect(await screen.findByText("No accounts yet")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Connect account" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByLabelText("One-time code");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(mocks.deleteAccount).toHaveBeenCalledWith("new-codex"));
+    expect(await screen.findByText("No accounts yet")).toBeInTheDocument();
+  });
+
+  it("adds a Claude account with an API key and names it before finishing", async () => {
+    const claudeProvider = { id: "claude", label: "Anthropic Claude", icon: "claude", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }, { key: "reasoningEffort" }, { key: "permissionMode" }], accountFields: [{ key: "claudeHome" }], defaultSettings: { accountsHome: "/isolated/claude", sharedChatHome: "~/.claude" }, authModes: [{ mode: "web", label: "Sign in with Claude" }, { mode: "apiKey", label: "API key" }] };
     mocks.providers.mockResolvedValue([
-      { id: "codex", label: "OpenAI Codex", icon: "codex", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }, { key: "reasoningEffort" }, { key: "serviceTier" }, { key: "permissionMode" }], accountFields: [{ key: "codexHome" }], defaultSettings: { accountsHome: "/isolated", sharedChatHome: "~/.codex" } },
+      { id: "codex", label: "OpenAI Codex", icon: "codex", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }], accountFields: [{ key: "codexHome" }], defaultSettings: { accountsHome: "/isolated", sharedChatHome: "~/.codex" } },
       claudeProvider,
     ]);
-    mocks.accounts.mockResolvedValue([claudeAccount]);
-    mocks.updateAccount.mockImplementation(async (_id, patch) => ({ ...claudeAccount, ...patch }));
-    mocks.authenticateAccount.mockResolvedValue({ accountId: "claude-a", status: "CONNECTED", authMode: "apiKey", message: "Anthropic API key saved." });
+    mocks.accounts.mockResolvedValue([]);
+    mocks.authenticateAccount.mockResolvedValue({ accountId: "new-claude", status: "CONNECTED", authMode: "apiKey", authState: { type: "apiKey" }, message: "Anthropic API key saved." });
+    mocks.updateAccount.mockImplementation(async (id, patch) => ({ ...account, id, providerId: "claude", status: "CONNECTED", ...patch }));
     renderPage("providers");
-    const providerPicker = await screen.findByRole("combobox", { name: "New account provider" });
-    await waitFor(() => expect(providerPicker).toHaveTextContent("OpenAI Codex"));
-    fireEvent.keyDown(providerPicker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Anthropic Claude" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Anthropic Claude/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: /Claude subscription/ })).toBeChecked();
+    expect(mocks.createAccount).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Anthropic API key/ }));
+    expect(within(dialog).getByRole("button", { name: "Save key" })).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("API key"), { target: { value: "sk-ant-secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
     await waitFor(() => expect(mocks.createAccount).toHaveBeenCalledWith({ providerId: "claude" }));
+    await waitFor(() => expect(mocks.authenticateAccount).toHaveBeenCalledWith("new-claude", { mode: "apiKey", apiKey: "sk-ant-secret" }));
+    expect(await within(dialog).findByRole("heading", { name: "Account connected" })).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Account name"), { target: { value: "Team key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set chat defaults" }));
+    await waitFor(() => expect(mocks.updateAccount).toHaveBeenCalledWith("new-claude", { displayName: "Team key" }));
+    expect(await screen.findByRole("textbox", { name: "Account name" })).toHaveValue("Team key");
+    expect(mocks.deleteAccount).not.toHaveBeenCalled();
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "All accounts" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Claude Max/ }));
-    fireEvent.keyDown(await screen.findByRole("combobox", { name: "Authentication" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Anthropic API key" }));
-    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant-secret" } });
-    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-    await waitFor(() => expect(mocks.authenticateAccount).toHaveBeenCalledWith("claude-a", { mode: "apiKey", apiKey: "sk-ant-secret" }));
-    expect(screen.getByRole("textbox", { name: "Claude home" })).toHaveValue("/isolated/claude-a");
+  it("signs a signed-out Claude account back in from its card without removing it on cancel", async () => {
+    const claudeProvider = { id: "claude", label: "Anthropic Claude", icon: "claude", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }, { key: "permissionMode" }], accountFields: [{ key: "claudeHome" }], defaultSettings: { accountsHome: "/isolated/claude", sharedChatHome: "~/.claude" }, authModes: [{ mode: "web", label: "Sign in with Claude" }, { mode: "apiKey", label: "API key" }] };
+    const claudeAccount = { ...account, id: "claude-a", providerId: "claude", displayName: "Claude Max", status: "INVALIDATED", settings: { claudeHome: "/isolated/claude-a" }, lastAuthMode: "web", runtimeDefaults: { permissionMode: "askForApproval" } };
+    mocks.providers.mockResolvedValue([claudeProvider]);
+    mocks.accounts.mockResolvedValue([claudeAccount]);
+    mocks.getAccount.mockResolvedValue({ ...claudeAccount, status: "AUTHENTICATING" });
+    mocks.authenticateAccount.mockResolvedValue({ accountId: "claude-a", status: "AUTHENTICATING", authMode: "web", message: "Finish signing in in the browser opened by Claude Code." });
+    renderPage("providers");
+    expect(await screen.findByText("Signed out. Sign in again to keep using this account.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Sign in to Claude Max" })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(mocks.authenticateAccount).toHaveBeenCalledWith("claude-a", { mode: "web" }));
+    expect(await within(dialog).findByText(/browser on the computer running Boosted/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(mocks.createAccount).not.toHaveBeenCalled();
+    expect(mocks.deleteAccount).not.toHaveBeenCalled();
   });
 
   it("shows connected accounts to members while disabling administrative edits", async () => {
     mocks.state.user.role = "member";
     renderPage("providers");
-    expect(await screen.findByRole("button", { name: "Add account" })).toBeDisabled();
-    expect(await screen.findByRole("combobox", { name: "Preset model" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Model preset" })).toBeDisabled();
-    fireEvent.click(await screen.findByRole("button", { name: /Work account/ }));
+    expect(await screen.findByRole("button", { name: /Work account/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect account" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: "OpenAI Codex model" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "OpenAI Codex reasoning" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Work account/ }));
     expect(await screen.findByRole("textbox", { name: "Account name" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Access" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Model" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Sign in/ })).not.toBeInTheDocument();
   });
 
-  it("charts provider quota usage and refreshes it on demand", async () => {
+  it("shows quota on each account card and the trend on the account page", async () => {
     mocks.accounts.mockResolvedValue([account, { ...account, id: "account-b", displayName: "Edward" }]);
     mocks.limits.mockResolvedValue({ data: { "account-a": { rateLimits: {
       primary: { usedPercent: 35, windowDurationMins: 300 },
       secondary: { usedPercent: 72, windowDurationMins: 10_080 },
     } }, "account-b": { rateLimits: { secondary: { usedPercent: 58, windowDurationMins: 10_080 } } } }, errors: {} });
     renderPage("providers");
-    const chart = await screen.findByRole("figure", { name: "Provider quota usage" });
-    expect(within(chart).getByRole("progressbar", { name: "Work account 5-hour window usage" })).toHaveAttribute("aria-valuenow", "35");
-    expect(within(chart).getByRole("progressbar", { name: "Work account 7-day window usage" })).toHaveAttribute("aria-valuenow", "72");
-    expect(within(chart).getByRole("progressbar", { name: "Work account 5-hour window usage" }).parentElement).toHaveTextContent(/35%\s*used/);
-    expect(within(chart).getByRole("img", { name: "Work account quota usage trend" })).toBeInTheDocument();
-    expect(within(chart).getAllByText("Collecting trend data…")).toHaveLength(2);
-    const edward = within(chart).getByText("Edward").closest(".provider-usage-account");
-    expect(edward).toHaveAttribute("data-limit-count", "1");
+    expect(await screen.findByRole("progressbar", { name: "Work account 5-hour window usage" })).toHaveAttribute("aria-valuenow", "35");
+    expect(screen.getByRole("progressbar", { name: "Work account 7-day window usage" })).toHaveAttribute("aria-valuenow", "72");
+    const edward = screen.getByText("Edward").closest(".provider-account-card");
     expect(within(edward as HTMLElement).getAllByRole("progressbar")).toHaveLength(1);
     expect(mocks.limits).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh provider usage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh accounts" }));
     await waitFor(() => expect(mocks.limits).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: /Work account/ }));
+    expect(await screen.findByRole("img", { name: "Work account quota usage trend" })).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Work account 5-hour window usage" }).closest(".provider-meter")).toHaveTextContent(/35%\s*used/);
+    expect(screen.getByText("Collecting trend data…")).toBeInTheDocument();
   });
 
   it("renders a fresh persisted quota snapshot without waiting for the provider request", async () => {
@@ -249,43 +322,40 @@ describe("settings page", () => {
     mocks.limits.mockImplementation(() => new Promise(() => undefined));
     renderPage("providers");
     expect(await screen.findByRole("progressbar", { name: "Work account 5-hour window usage" })).toHaveAttribute("aria-valuenow", "48");
-    const trend = screen.getByRole("img", { name: "Work account quota usage trend" });
+    fireEvent.click(screen.getByRole("button", { name: /Work account/ }));
+    const trend = await screen.findByRole("img", { name: "Work account quota usage trend" });
     expect(trend.querySelectorAll("polyline")).toHaveLength(1);
     expect(screen.queryByText("Collecting trend data…")).not.toBeInTheDocument();
-    expect(screen.queryByText("Loading provider usage…")).not.toBeInTheDocument();
     expect(mocks.limits).not.toHaveBeenCalled();
   });
 
-  it("saves the shared model preset and lets a provider override or inherit it", async () => {
+  it("sets each provider's default model on its own row and pins them all when saving", async () => {
+    mocks.providers.mockResolvedValue([
+      { id: "codex", label: "OpenAI Codex", icon: "codex", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }], accountFields: [{ key: "codexHome" }], defaultSettings: { accountsHome: "/isolated", sharedChatHome: "~/.codex" } },
+      { id: "claude", label: "Anthropic Claude", icon: "claude", capabilities: ["models", "auth"], runtimeFields: [{ key: "model" }], accountFields: [{ key: "claudeHome" }], defaultSettings: { accountsHome: "/isolated/claude", sharedChatHome: "~/.claude" } },
+    ]);
     renderPage("providers");
-    fireEvent.keyDown(await screen.findByRole("combobox", { name: "Preset model" }), { key: "ArrowDown" });
+    expect(await screen.findByText("Connect an account to choose a specific model.")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Anthropic Claude model" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "OpenAI Codex model" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "Model A" }));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Preset reasoning" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Low" }));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Model preset" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Choose provider model" }));
-    const provider = within(screen.getByRole("heading", { name: "OpenAI Codex model preset" }).closest("section")!);
-    fireEvent.keyDown(provider.getByRole("combobox", { name: "Preset reasoning" }), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "OpenAI Codex reasoning" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "High" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save model presets" }));
-    await waitFor(() => expect(mocks.updatePresets).toHaveBeenCalledWith({ default: { model: "model-a", reasoningEffort: "low" }, providers: { codex: { model: "model-a", reasoningEffort: "high" } } }, expect.anything()));
-    expect(await screen.findByRole("status")).toHaveTextContent("Model presets saved.");
-    fireEvent.keyDown(provider.getByRole("combobox", { name: "Model preset" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "Use default preset" }));
-    expect(provider.queryByRole("combobox", { name: "Preset model" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Save model presets" }));
-    await waitFor(() => expect(mocks.updatePresets).toHaveBeenLastCalledWith({ default: { model: "model-a", reasoningEffort: "low" }, providers: {} }, expect.anything()));
+    expect(screen.getByText("Unsaved changes to default models.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocks.updatePresets).toHaveBeenCalledWith({ default: { model: "", reasoningEffort: "" }, providers: { codex: { model: "model-a", reasoningEffort: "high" }, claude: { model: "", reasoningEffort: "" } } }, expect.anything()));
+    expect(await screen.findByText("Default models saved.")).toBeInTheDocument();
   });
 
-  it("retains the preset draft when saving fails", async () => {
+  it("retains the default-model draft when saving fails", async () => {
     mocks.updatePresets.mockRejectedValueOnce(new Error("Could not save presets"));
     renderPage("providers");
-    fireEvent.keyDown(await screen.findByRole("combobox", { name: "Preset reasoning" }), { key: "ArrowDown" });
+    fireEvent.keyDown(await screen.findByRole("combobox", { name: "OpenAI Codex reasoning" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "Low" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save model presets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save presets");
-    expect(screen.getByRole("combobox", { name: "Preset reasoning" })).toHaveTextContent("Low");
-    expect(screen.getByRole("button", { name: "Save model presets" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "OpenAI Codex reasoning" })).toHaveTextContent("Low");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   it("keeps agent notification choices and validates web settings before saving", async () => {

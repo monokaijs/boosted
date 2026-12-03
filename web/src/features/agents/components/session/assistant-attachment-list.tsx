@@ -1,10 +1,13 @@
-import { api } from "@/lib/api"
+import { useHostServices } from "@/lib/host-context";
+import { api as defaultApi } from "@/lib/api"
 import { X } from "lucide-react"
 import { AttachmentPreview } from "@/components/attachment-preview"
 import type { AssistantAttachment } from "@/features/agents/types/assistant"
 import { cn } from "@/lib/utils"
 
 export function AssistantAttachmentList({ attachments, onRemove }: { attachments?: AssistantAttachment[]; onRemove?: (id: string) => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
   if (!attachments?.length) return null
   return <div aria-label={onRemove ? "Attachments to send" : "Message attachments"} className="flex flex-wrap gap-2">
     {attachments.map((file) => <div className={cn("relative min-w-0", file.kind === "image" ? "max-w-60" : "max-w-64")} key={file.id}>

@@ -2,18 +2,20 @@ import { Bot } from "lucide-react"
 import type { ProviderAccountStatus } from "@/features/agents/lib/api-client"
 import { cn } from "@/lib/utils"
 
-export function ProviderGlyph({ icon }: { icon: string }) {
+export function ProviderGlyph({ icon, size = "md" }: { icon: string; size?: "sm" | "md" | "lg" }) {
+  const box = size === "lg" ? "size-12 rounded-xl" : size === "sm" ? "size-7 rounded-md" : "size-9 rounded-lg"
+  const mark = size === "lg" ? "size-7" : size === "sm" ? "size-4" : "size-5"
   if (icon === "codex" || icon === "claude") {
     return (
-      <span className="grid size-9 shrink-0 place-items-center rounded-md bg-foreground text-background">
-        <ProviderMark icon={icon} className="size-5" />
+      <span className={cn("grid shrink-0 place-items-center bg-foreground text-background", box)}>
+        <ProviderMark icon={icon} className={mark} />
       </span>
     )
   }
 
   return (
-    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-info/15 text-info">
-      <Bot className="size-4" />
+    <span className={cn("grid shrink-0 place-items-center bg-info/15 text-info", box)}>
+      <Bot className={mark} />
     </span>
   )
 }
@@ -50,19 +52,24 @@ export function CodexIcon({ className }: { className?: string }) {
   )
 }
 
+const statusPresentation: Record<ProviderAccountStatus, { label: string; tone: "success" | "warning" | "muted" | "destructive" }> = {
+  CONNECTED: { label: "Connected", tone: "success" },
+  AUTHENTICATING: { label: "Signing in", tone: "warning" },
+  DISCONNECTED: { label: "Not connected", tone: "muted" },
+  INVALIDATED: { label: "Signed out", tone: "warning" },
+  ERROR: { label: "Error", tone: "destructive" },
+}
+
+export function providerStatusLabel(status: ProviderAccountStatus) {
+  return statusPresentation[status]?.label ?? status.toLowerCase()
+}
+
 export function ProviderStatusBadge({ status }: { status: ProviderAccountStatus }) {
+  const presentation = statusPresentation[status] ?? { label: status.toLowerCase(), tone: "muted" as const }
   return (
-    <span
-      className={cn(
-        "rounded px-1.5 py-0.5 text-[11px] font-semibold",
-        status === "CONNECTED" && "bg-success/10 text-success",
-        status === "AUTHENTICATING" && "bg-warning/10 text-warning",
-        status === "DISCONNECTED" && "bg-muted text-muted-foreground",
-        status === "INVALIDATED" && "bg-warning/10 text-warning",
-        status === "ERROR" && "bg-destructive/10 text-destructive",
-      )}
-    >
-      {status.toLowerCase()}
+    <span className="provider-status" data-tone={presentation.tone} data-status={status}>
+      <i aria-hidden="true" />
+      {presentation.label}
     </span>
   )
 }

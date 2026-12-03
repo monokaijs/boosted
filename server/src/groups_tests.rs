@@ -255,19 +255,10 @@ async fn fixture() -> (tempfile::TempDir, AppState, String) {
     )
     .unwrap();
     sqlx::query("INSERT INTO projects(id,name,repo_path,default_branch,created_by,created_at) VALUES('project','Project',?,'main','admin','now')").bind(repo.to_string_lossy().to_string()).execute(&state.db.pool).await.unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let script = root.path().join("fake-codex");
-        std::fs::write(
-            &script,
-            include_str!("../tests/fixtures/group-app-server.py"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        state.providers =
-            providers::ProviderManager::test_with_program(root.path().join("accounts"), script);
-    }
+    state.providers = providers::ProviderManager::test_with_python(
+        root.path(),
+        include_str!("../tests/fixtures/group-app-server.py"),
+    );
     providers::save_document(&state.db,"accounts",&json!({"id":"account","providerId":"codex","status":"CONNECTED","settings":{},"runtimeDefaults":{"model":"exact-alpha"}})).await.unwrap();
     (root, state, string(&peer, "id"))
 }

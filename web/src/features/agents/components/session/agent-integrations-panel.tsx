@@ -1,8 +1,9 @@
+import { useHostServices } from "@/lib/host-context";
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, Copy, LoaderCircle, MessageCircle, Plus, RefreshCw, ShieldAlert, Trash2, X } from "lucide-react"
-import { useAppStore } from "@/lib/store"
-import { apiClient } from "@/features/agents/lib/api-client"
+import { useAppStore as defaultUseAppStore } from "@/lib/store"
+import { apiClient as defaultApiClient } from "@/features/agents/lib/api-client"
 import type { AgentIntegration, AgentIntegrationCreate, AgentIntegrationProvider, AgentIntegrationUpdate } from "@/features/agents/types/assistant"
 
 function statusLabel(connection: AgentIntegration) {
@@ -11,6 +12,9 @@ function statusLabel(connection: AgentIntegration) {
 }
 
 export function AgentIntegrationsPanel({ agentId, agentName }: { agentId: string; agentName: string }) {
+  const host = useHostServices();
+  const apiClient = host?.apiClient ?? defaultApiClient;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const admin = useAppStore((state) => state.user?.role === "admin")
   const queryClient = useQueryClient()
   const queryKey = ["agent-integrations", agentId]

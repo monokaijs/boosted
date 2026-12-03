@@ -494,10 +494,12 @@ describe('group conversations', () => {
     await screen.findByText('Latest');
     const transcript = container.querySelector<HTMLElement>('.group-chat-scroll')!;
     Object.defineProperties(transcript, { scrollHeight: { configurable: true, value: 600 }, clientHeight: { configurable: true, value: 300 } });
+    transcript.scrollTop = 160;
+    fireEvent.scroll(transcript);
     transcript.scrollTop = 0;
     fireEvent.scroll(transcript);
-    fireEvent.scroll(transcript);
-    expect(screen.queryByRole('button', { name: 'Load older messages' })).not.toBeInTheDocument();
+    fireEvent.wheel(transcript, { deltaY: -100 });
+    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).not.toBeInTheDocument();
     expect(await screen.findByText('Earlier')).toBeInTheDocument();
     expect(screen.getAllByText('Latest')).toHaveLength(1);
     expect(mocks.featureRequest.mock.calls.filter(([path]) => String(path).includes('?before')).length).toBe(1);

@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createWorkspaceQueryClient } from "@/lib/query-client";
@@ -10,14 +10,20 @@ import { Button } from "@/components/ui/button";
 import { AuthScreen } from "@/components/auth-screen";
 import { ConnectionsDialog, EmptyMachineScreen, MachineSwitcher } from "@/components/machine-manager";
 import { PwaLifecycle } from "@/components/pwa-lifecycle";
-import { getActiveApiClient } from "@/lib/api";
+import { getMachineApiClient } from "@/lib/api";
 import { ApiClientProvider, useBoostedApiClient } from "@/lib/api-context";
 import { isMixedContentConnection, useMachineStore, type MachineProfile } from "@/lib/machines";
 import { isTauriRuntime } from "@/lib/runtime";
 import { trackVisibleViewport } from "@/lib/viewport";
 import { setupRetryDelay, shouldRetrySetup } from "@/lib/startup";
 import { initializeTheme } from "@/lib/theme";
-import { useAppStore } from "@/lib/store";
+import { createAppStore } from "@/lib/store";
+import { createWorkspaceState } from "@/lib/workspace-state";
+import { HostContext, useHostServices } from "@/lib/host-context";
+import { machineScopedKey } from "@/lib/machines";
+import { createAgentApi } from "@/features/agents/lib/api-client";
+import { CatalogObserver } from "@/components/mesh-host";
+import { useMesh } from "@/lib/mesh";
 import type { SetupState, User } from "@/lib/types";
 
 const AppShell = lazy(() => import("@/components/app-shell").then((module) => ({ default: module.AppShell })));
@@ -36,7 +42,8 @@ function Unavailable({ profile, message, retry, retrying }: { profile: MachinePr
   );
 }
 
-function SessionRoot({ profile }: { profile: MachineProfile }) {
+function SessionRoot({ profile, focused }: { profile: MachineProfile; focused: boolean }) {
+  const { useAppStore } = useHostServices()!;
   const api = useBoostedApiClient();
   const token = useMachineStore((state) => state.tokens[profile.id]);
   const setUser = useAppStore((state) => state.setUser);
@@ -44,6 +51,8 @@ function SessionRoot({ profile }: { profile: MachineProfile }) {
   const setup = useQuery({
     queryKey: ["setup"],
     queryFn: api.setupState,
+    enabled: focused || Boolean(token),
+    refetchInterval: (query) => query.state.status === "error" ? 10000 : false,
     retry: (failureCount, error) => shouldRetrySetup(profile, failureCount, error),
     retryDelay: setupRetryDelay,
   });
@@ -59,6 +68,9 @@ function SessionRoot({ profile }: { profile: MachineProfile }) {
     queryClient.setQueryData<SetupState>(["setup"], (current) => current ? { ...current, needsSetup: false } : current);
   }
 
+  const authenticatedHost = Boolean(token && me.data && !me.isError && !setup.data?.needsSetup);
+  if (authenticatedHost) return <><CatalogObserver />{focused && <Suspense fallback={<div className="empty-state">Loading Boosted?</div>}><AppShell /></Suspense>}</>;
+  if (!focused) return null;
   if (setup.isPending || (token && me.isLoading)) return <div className="grid h-full place-items-center text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Connecting to {profile.name}…</div>;
 
   if (setup.isError || !setup.data) {
@@ -77,24 +89,47 @@ function SessionRoot({ profile }: { profile: MachineProfile }) {
   return <Suspense fallback={<div className="grid h-full place-items-center text-sm text-muted-foreground">Loading Boosted…</div>}><AppShell /></Suspense>;
 }
 
-function MachineBoundary({ profile }: { profile: MachineProfile }) {
-  const [workspaceQueries] = useState(createWorkspaceQueryClient);
-  const queryClient = workspaceQueries.client;
-  const disposal = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+function MachineBoundary({ profile, focused }: { profile: MachineProfile; focused: boolean }) {
+  const token = useMachineStore((state) => state.tokens[profile.id]);
+  const runtime = useMemo(() => {
+    const api = getMachineApiClient(profile);
+    const workspace = createWorkspaceState();
+    const services = {
+      api, workspace, apiClient: createAgentApi(api), useAppStore: createAppStore(profile.id, workspace.useWorkspaceStore),
+      machinePreferenceKey: (key: string, id = profile.id) => machineScopedKey(id, key),
+      dispatch: (event: Event) => {
+        const state = useMachineStore.getState();
+        return state.activeId === profile.id && state.tokens[profile.id] === token &&
+          state.profiles.some((p) => p.id === profile.id && p.baseUrl === profile.baseUrl) && window.dispatchEvent(event);
+      },
+    };
+    return { key: crypto.randomUUID(), services, queries: createWorkspaceQueryClient() };
+  }, [profile.id, profile.baseUrl, token]);
+  const pending = useRef(new Map<typeof runtime, ReturnType<typeof setTimeout>>());
   useEffect(() => {
-    // StrictMode replays effects immediately; only dispose on a real unmount.
-    clearTimeout(disposal.current);
-    return () => { disposal.current = setTimeout(workspaceQueries.dispose, 0); };
-  }, [workspaceQueries]);
-  const [apiClient] = useState(getActiveApiClient);
-  if (useAppStore.getState().activeMachineId !== profile.id) useAppStore.getState().activateMachine(profile.id);
-  return <ApiClientProvider client={apiClient}><QueryClientProvider client={queryClient}><TooltipProvider delayDuration={350}><SessionRoot profile={profile} /></TooltipProvider></QueryClientProvider></ApiClientProvider>;
+    clearTimeout(pending.current.get(runtime));
+    pending.current.delete(runtime);
+    return () => { pending.current.set(runtime, setTimeout(() => {
+      runtime.queries.dispose();
+      runtime.services.workspace.useWorkspaceStore.getState().reset();
+      pending.current.delete(runtime);
+    }, 0)); };
+  }, [runtime]);
+  return <HostContext.Provider key={runtime.key} value={runtime.services}><ApiClientProvider client={runtime.services.api}><QueryClientProvider client={runtime.queries.client}><TooltipProvider delayDuration={350}><SessionRoot profile={profile} focused={focused} /></TooltipProvider></QueryClientProvider></ApiClientProvider></HostContext.Provider>;
 }
 
 function Bootstrap() {
   const hydrated = useMachineStore((state) => state.hydrated);
   const profiles = useMachineStore((state) => state.profiles);
   const activeId = useMachineStore((state) => state.activeId);
+  const hosts = useMesh((state) => state.hosts);
+  const tokens = useMachineStore((state) => state.tokens);
+  useEffect(() => {
+    if (!activeId || hosts[activeId] && !hosts[activeId].offline) return;
+    if (tokens[activeId] && !hosts[activeId]?.offline) return;
+    const other = profiles.find((p) => p.id !== activeId && tokens[p.id] && hosts[p.id] && !hosts[p.id].offline);
+    if (other) void useMachineStore.getState().setActive(other.id);
+  }, [activeId, hosts, profiles, tokens]);
   const initialize = useMachineStore((state) => state.initialize);
 
   useEffect(() => {
@@ -104,7 +139,7 @@ function Bootstrap() {
   if (!hydrated) return <div className="grid h-full place-items-center text-sm text-muted-foreground"><LoaderCircle className="mr-2 inline size-4 animate-spin" />Loading Boosted…</div>;
   const profile = profiles.find((entry) => entry.id === activeId);
   if (!profile) return <TooltipProvider delayDuration={350}><EmptyMachineScreen /></TooltipProvider>;
-  return <MachineBoundary key={`${profile.id}:${profile.baseUrl}`} profile={profile} />;
+  return <>{profiles.map((entry) => <MachineBoundary key={entry.id} profile={entry} focused={entry.id === activeId} />)}</>;
 }
 
 const stopViewportTracking = trackVisibleViewport();

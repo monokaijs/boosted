@@ -1,3 +1,4 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,8 +15,9 @@ import { useBoostedApiClient } from '@/lib/api-context';
 import { ApiError } from '@/lib/api';
 import { reconcileTail, retainConcurrentHistory } from '@/lib/history';
 import { useOlderHistory } from '@/hooks/use-older-history';
+import { HistoryLoadingSkeleton } from '@/components/history-loading-skeleton';
 import { conversationQueryOptions } from '@/lib/query-client';
-import { machinePreferenceKey, useAppStore } from '@/lib/store';
+import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from '@/lib/store';
 import { useMobileLayout } from '@/hooks/use-mobile-layout';
 import { AttachmentPreviewSplitGuard } from '@/components/attachment-preview-layout';
 import { Button } from '@/components/ui/button';
@@ -43,32 +45,35 @@ const errorText = (cause: unknown) => cause instanceof Error ? cause.message : '
 const CodexChatPanel = lazy(() => import('@/components/panels/codex-chat-panel').then((module) => ({ default: module.CodexChatPanel })));
 const codingPanelWidthKey = 'boosted.group-coding-panel-width';
 
-function savedCodingPanelWidth() {
+function savedCodingPanelWidth(machinePreferenceKey: typeof defaultMachinePreferenceKey) {
   try {
     const width = Number(localStorage.getItem(machinePreferenceKey(codingPanelWidthKey)));
     return Number.isFinite(width) && width >= 30 && width <= 70 ? width : 50;
   } catch { return 50; }
 }
 
-function saveCodingPanelWidth(width: number) {
+function saveCodingPanelWidth(width: number, machinePreferenceKey: typeof defaultMachinePreferenceKey) {
   try { localStorage.setItem(machinePreferenceKey(codingPanelWidthKey), String(width)); } catch { /* Resizing still works when browser storage is unavailable. */ }
 }
 
 export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerTarget?: HTMLElement | null }) {
+  const host = useHostServices();
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const [chatId, setChatId] = useState<string>();
-  const [codingPanelWidth, setCodingPanelWidth] = useState(savedCodingPanelWidth);
+  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const [codingPanelWidth, setCodingPanelWidth] = useState(() => savedCodingPanelWidth(machinePreferenceKey));
   const codingPanelWidthRef = useRef(codingPanelWidth);
   const stopResizeRef = useRef<() => void>(() => undefined);
   const layout = useRef<HTMLDivElement>(null);
   const mobile = useMobileLayout();
   const openChat = (nextChatId: string) => {
-    if (mobile) window.dispatchEvent(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: nextChatId } }));
+    if (mobile) dispatch(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: nextChatId } }));
     else setChatId(nextChatId);
   };
   useEffect(() => {
     if (!mobile || !chatId) return;
     setChatId(undefined);
-    window.dispatchEvent(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: chatId } }));
+    dispatch(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: chatId } }));
   }, [mobile, chatId]);
   useEffect(() => () => stopResizeRef.current(), []);
   const setWidthFromPointer = (clientX: number) => {
@@ -96,7 +101,7 @@ export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerT
       window.removeEventListener('pointercancel', stop);
       document.body.style.cursor = cursor;
       document.body.style.userSelect = selection;
-      saveCodingPanelWidth(codingPanelWidthRef.current);
+      saveCodingPanelWidth(codingPanelWidthRef.current, machinePreferenceKey);
       stopResizeRef.current = () => undefined;
     };
     stopResizeRef.current = stop;
@@ -108,7 +113,7 @@ export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerT
     const width = Math.max(30, Math.min(70, Math.round((codingPanelWidthRef.current + direction * 2) * 10) / 10));
     codingPanelWidthRef.current = width;
     setCodingPanelWidth(width);
-    saveCodingPanelWidth(width);
+    saveCodingPanelWidth(width, machinePreferenceKey);
   };
   const style = { '--group-coding-chat-width': `${codingPanelWidth}%` } as CSSProperties;
   return <AttachmentPreviewSplitGuard blocked={Boolean(chatId)}><div ref={layout} className="group-chat-layout" data-split={Boolean(chatId)} style={style}>
@@ -127,6 +132,9 @@ export function GroupPanel({ groupId, headerTarget }: { groupId: string; headerT
 }
 
 function GroupConversation({ groupId, headerTarget, onOpenChat }: { groupId: string; headerTarget?: HTMLElement | null; onOpenChat(chatId: string): void }) {
+  const host = useHostServices();
+  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const client = useBoostedApiClient();
   const groups = useMemo(() => createGroupsApi(client), [client]);
   const queryClient = useQueryClient();
@@ -320,12 +328,10 @@ function GroupConversation({ groupId, headerTarget, onOpenChat }: { groupId: str
       const node = scroll.current; if (node) {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100;
         setFollowing(follow.current);
-        if (node.scrollTop <= 32) void history.loadOlder();
       }
     }}>
-      {history.loading && <div className="pointer-events-none absolute left-1/2 top-2 z-10 flex h-7 -translate-x-1/2 items-center gap-2 rounded-full bg-background/90 px-3 text-[11px] text-muted-foreground shadow-sm backdrop-blur" role="status" aria-live="polite"><LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" />Loading earlier messages…</div>}
+      {history.loading && <HistoryLoadingSkeleton />}
       <div className="session-conversation-column mx-auto">
-        {history.hasOlder && <button type="button" className="mb-3 text-xs text-muted-foreground underline" disabled={history.loading} onClick={() => void history.loadOlder()}>Load earlier messages</button>}
         {history.error && <p role="alert" className="text-xs text-destructive">{history.error} <button type="button" onClick={() => void history.loadOlder()}>Retry earlier messages</button></p>}
         {!chatMessages.length && <div className="group-chat-empty"><h2>What should we work on?</h2><p>Talk to {leader.profile.name}, your group leader. They’ll delegate work and report results. You can also ask to assign a project, change roles, or add and remove agents here.</p>
           <div className="group-chat-suggestions">{['Plan a project together', 'Split up an implementation', 'Declare the team’s roles'].map((prompt) => <button key={prompt} type="button" onClick={() => { setDraft(prompt); textarea.current?.focus(); }}>{prompt}</button>)}</div>

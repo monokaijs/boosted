@@ -7,6 +7,13 @@ import { createBoostedApiClient } from "@/lib/api";
 
 describe("Codex transcript rendering", () => {
   afterEach(cleanup);
+  it("renders Claude context and browser completion while keeping code examples literal", () => {
+    const { container } = render(<CodexMessageContent content={'<task-notification>\n<summary>Worker finished</summary>\n</task-notification>\n::browser-complete{title="Checked the chart"}\n```xml\n<system-reminder>Example</system-reminder>\n```'} />);
+    expect(screen.getByText("Task notification").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("<summary>Worker finished</summary>")).toBeInTheDocument();
+    expect(screen.getByText("Checked the chart")).toBeInTheDocument();
+    expect(container.querySelector("code")).toHaveTextContent("<system-reminder>Example</system-reminder>");
+  });
   it("renders readable question replies and escapes user content", () => {
     const content = `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: "internal-id", question: "Where is it?", answer: "where can i get it? <script>bad()</script>" }])}</send_user_message_question_reply>`;
     const { container } = render(<CodexMessageContent content={content} user />);

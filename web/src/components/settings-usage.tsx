@@ -1,8 +1,9 @@
+import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { SettingsGroup, SettingsRow, SettingsSection } from "./settings-primitives";
 import type { CodexRateLimitWindow } from "@/lib/types";
 import { formatDuration, formatExactNumber, formatPercent, formatWindowDuration, rateLimitBuckets, rateLimitLabel } from "@/lib/codex-usage";
@@ -29,6 +30,9 @@ function QuotaWindow({ name, window }: { name: string; window: CodexRateLimitWin
 }
 
 function SharedCodexUsage() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const settings = useQuery({ queryKey: ["workspace-codex-settings", projectId], queryFn: () => api.workspaceCodexSettings(projectId!), enabled: Boolean(projectId), retry: false, refetchInterval: 30_000 });
   const usage = settings.data?.usage;

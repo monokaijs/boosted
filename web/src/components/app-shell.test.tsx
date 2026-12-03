@@ -72,6 +72,39 @@ beforeEach(() => {
 });
 
 describe("page navigation and conversations", () => {
+  it.each([undefined, "alpha"])("skips a missing checkout on startup with saved selection %s", async (selectedProjectId) => {
+    useAppStore.setState({ selectedProjectId });
+    apiMock.projects.mockResolvedValue([{ ...projects[0], repositoryAvailable: false }, projects[1]]);
+    renderShell();
+
+    await waitFor(() => expect(useAppStore.getState().selectedProjectId).toBe("beta"));
+    expect(document.querySelector(".project-context")).toHaveTextContent("Beta");
+    expect(localStorage.getItem("boosted.project")).toBe("beta");
+  });
+
+  it("clears the saved selection when no checkouts are available", async () => {
+    localStorage.setItem("boosted.project", "alpha");
+    apiMock.projects.mockResolvedValue(projects.map((project) => ({ ...project, repositoryAvailable: false })));
+    renderShell();
+
+    await waitFor(() => expect(useAppStore.getState().selectedProjectId).toBeUndefined());
+    expect(document.querySelector(".project-context")).not.toBeInTheDocument();
+    expect(localStorage.getItem("boosted.project")).toBeNull();
+  });
+
+  it("restores a chat without selecting its missing checkout", async () => {
+    useAppStore.setState({ selectedCodexChatId: "old" });
+    apiMock.projects.mockResolvedValue([{ ...projects[0], repositoryAvailable: false }, projects[1]]);
+    renderShell();
+
+    expect(await screen.findByText("Conversation old")).toBeInTheDocument();
+    await waitFor(() => expect(useAppStore.getState().selectedProjectId).toBeUndefined());
+    expect(document.querySelector(".project-context")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    await waitFor(() => expect(useAppStore.getState().selectedProjectId).toBe("beta"));
+  });
+
   it("opens mobile Settings at categories, routes subpages, and resets on repeated entry", async () => {
     vi.stubGlobal("innerWidth", 393);
     renderShell();

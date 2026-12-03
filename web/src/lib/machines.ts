@@ -188,7 +188,12 @@ export const useMachineStore = create<MachineStore>((set, get) => ({
   updateProfile: async (id, update) => {
     const current = get();
     if (current.profiles.some((entry) => entry.id !== id && entry.baseUrl === update.baseUrl)) throw new Error("That server is already saved.");
-    const profiles = current.profiles.map((profile) => profile.id === id ? { ...profile, ...update } : profile);
+    const previous = current.profiles.find((profile) => profile.id === id);
+    if (!previous) throw new Error("Machine not found.");
+    if (previous.baseUrl !== update.baseUrl) {
+      await get().setToken(id);
+    }
+    const profiles = current.profiles.map((profile) => profile.id === id ? { ...profile, ...update, isBootstrap: previous.baseUrl === update.baseUrl && profile.isBootstrap } : profile);
     await saveRegistry(profiles, current.activeId);
     set({ profiles });
   },

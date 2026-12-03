@@ -113,7 +113,7 @@ export function AssistantProfilePanel({ open, onOpenChange, agentId, name, state
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <label className="text-xs" htmlFor="assistant-account">Provider account</label>
                     <select id="assistant-account" aria-label="Assistant account" className="h-8 w-44 max-w-full rounded-lg border border-border bg-secondary px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" disabled={disabled} value={accountId} onChange={(event) => onAccountChange(event.target.value)}>
-                      <option value="">{accounts.find((account) => account.id === state?.accountId)?.displayName ?? "Automatic account"}</option>
+                      <option value="">Automatic account</option>
                       {accounts.map((account) => <option key={account.id} value={account.id}>{account.displayName}</option>)}
                     </select>
                   </div>

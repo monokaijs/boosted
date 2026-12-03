@@ -58,15 +58,20 @@ for line in sys.stdin:
             efforts = ["low"] if scenario == "bad-effort" else ["low", "medium"]
             models.append({"model": "gpt-6.1-sol", "isDefault": True,
                            "supportedReasoningEfforts": [{"reasoningEffort": effort} for effort in efforts]})
+        models.append({"model": "gpt-6.2-sol", "supportedReasoningEfforts": [{"reasoningEffort":"high"}]})
         models.append({"model": "gpt-6-astra", "supportedReasoningEfforts": [
             {"reasoningEffort": "high"}]})
         emit({"id": message["id"], "result": {"data": models}})
     elif method == "thread/start":
         thread_count += 1
         thread_id = "agent-thread-" + str(thread_count)
-        assert params["model"] == "gpt-6.1-sol"
         assert params["allowProviderModelFallback"] is False
-        assert params["config"]["model_reasoning_effort"] == "low"
+        if params["model"] == "gpt-6.2-sol":
+            assert params["config"]["model_reasoning_effort"] == "high"
+            assert "select_agent_model" not in {tool["name"] for tool in params["dynamicTools"]}
+        else:
+            assert params["model"] == "gpt-6.1-sol"
+            assert params["config"]["model_reasoning_effort"] == "low"
         identity_line = params["developerInstructions"].split("agentIdentity=", 1)[1].splitlines()[0]
         agent_identity = json.loads(identity_line)
         emit({"id": message["id"], "result": {"thread": {"id": thread_id}}})
@@ -79,7 +84,12 @@ for line in sys.stdin:
         assert params["approvalPolicy"] == "never"
         assert params["serviceTier"] == "default"
         emit({"id": message["id"], "result": {"turn": {"id": turn_id}}})
-        if params["model"] == "gpt-6.1-sol" and params["effort"] == "low":
+        if params["model"] == "gpt-6.2-sol":
+            assert params["effort"] == "high"
+            runtime = json.loads(params["input"][0]["text"])["agentRuntime"]
+            assert runtime == {"model": params["model"], "reasoningEffort": params["effort"]}
+            tool("send_agent_message", {"content": "Preset verified."}, "done-" + turn_id)
+        elif params["model"] == "gpt-6.1-sol" and params["effort"] == "low":
             assert params["effort"] == "low"
             prompt = json.loads(params["input"][0]["text"])
             assert prompt["agentIdentity"] == agent_identity

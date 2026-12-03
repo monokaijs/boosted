@@ -1,13 +1,15 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { reconcileTail, mergeHistory, retainConcurrentHistory } from "@/lib/history"
 import { useOlderHistory } from "@/hooks/use-older-history"
+import { HistoryLoadingSkeleton } from "@/components/history-loading-skeleton"
 import { conversationQueryOptions } from "@/lib/query-client"
-import { enqueueWorkspaceOperation, useWorkspaceState, useWorkspaceStore } from "@/lib/workspace-state"
+import { enqueueWorkspaceOperation as defaultEnqueueWorkspaceOperation, useWorkspaceState, useWorkspaceStore as defaultUseWorkspaceStore } from "@/lib/workspace-state"
 import { LoaderCircle, MessageSquarePlus, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react"
 import type { AssistantAttachment, AssistantState } from "@/features/agents/types/assistant"
-import { apiClient } from "@/features/agents/lib/api-client"
-import { api } from "@/lib/api"
+import { apiClient as defaultApiClient } from "@/features/agents/lib/api-client"
+import { api as defaultApi } from "@/lib/api"
 import { MarkdownContent } from "@/features/agents/components/session/chat-markdown"
 import type { SessionShellState } from "@/features/agents/components/session/session-shell"
 import { cn } from "@/lib/utils"
@@ -26,6 +28,12 @@ const suggestions = [
 ]
 
 export function AssistantPage({ shell, agentId }: { shell: SessionShellState; agentId: string }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const apiClient = host?.apiClient ?? defaultApiClient;
+  const enqueueWorkspaceOperation = host?.workspace.enqueueWorkspaceOperation ?? defaultEnqueueWorkspaceOperation;
+  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const queryClient = useQueryClient()
   const workspaceGeneration = useWorkspaceStore((workspace) => workspace.generation)
   const snapshot = useQuery({
@@ -44,7 +52,7 @@ export function AssistantPage({ shell, agentId }: { shell: SessionShellState; ag
   })
   const state = snapshot.data ?? null
   const providers = useQuery({ queryKey: ["provider-accounts"], queryFn: apiClient.providerAccounts.list, staleTime: 30_000 })
-  const accounts = useMemo(() => (providers.data ?? []).filter((account) => account.status === "CONNECTED" && account.providerId !== "claude"), [providers.data])
+  const accounts = useMemo(() => (providers.data ?? []).filter((account) => account.status === "CONNECTED" && (account.providerId === "codex" || account.providerId === "claude")), [providers.data])
   const [accountId, setAccountId] = useWorkspaceState(`assistant:${agentId}:account`, "")
   const [localError, setError] = useState<string | null>(null)
   const error = localError ?? snapshot.error?.message ?? providers.error?.message ?? null
@@ -167,12 +175,12 @@ export function AssistantPage({ shell, agentId }: { shell: SessionShellState; ag
         }}
       />
 
-      <div className="assistant-conversation-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-28 md:px-8" ref={scrollRef} onScroll={() => {
+      <div className="assistant-conversation-scroll relative min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-28 md:px-8" ref={scrollRef} onScroll={() => {
         const element = scrollRef.current
         if (element) followRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100
       }}>
+        {history.loading && <HistoryLoadingSkeleton />}
         <div className="session-conversation-column mx-auto">
-          {history.hasOlder && <button type="button" className="mb-4 text-xs text-muted-foreground underline" disabled={history.loading} onClick={() => void history.loadOlder()}>{history.loading ? "Loading earlier messages…" : "Load earlier messages"}</button>}
           {history.error && <p role="alert" className="mb-3 text-xs text-destructive">{history.error} <button type="button" onClick={() => void history.loadOlder()}>Retry earlier messages</button></p>}
           {!state && !error ? <div className="flex justify-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Loading conversation…</div> : null}
           {state && !conversation.length ? (
@@ -218,8 +226,8 @@ export function AssistantPage({ shell, agentId }: { shell: SessionShellState; ag
       <div className="session-composer shrink-0">
         <div className="session-conversation-column mx-auto">
           {error || state?.error ? <p className="mb-3 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive" role="alert">{error ?? state?.error} {snapshot.error && <button type="button" onClick={() => void snapshot.refetch()}>Retry conversation</button>}</p> : null}
-          {state && !accounts.length ? <div className="mb-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"><span>Connect a Codex account to get started.</span><button className="text-foreground underline underline-offset-4" type="button" onClick={() => shell.selectManagementView("providers")}>Open Providers</button></div> : null}
-          {state?.activeGroupId ? <button className="mb-2 text-xs text-muted-foreground underline" type="button" onClick={() => window.dispatchEvent(new CustomEvent("boosted:open-group", { detail: state.activeGroupId }))}>Working in a group. Open group</button> : null}
+          {state && !accounts.length ? <div className="mb-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"><span>Connect a Codex or Claude account to get started.</span><button className="text-foreground underline underline-offset-4" type="button" onClick={() => shell.selectManagementView("providers")}>Connect account</button></div> : null}
+          {state?.activeGroupId ? <button className="mb-2 text-xs text-muted-foreground underline" type="button" onClick={() => dispatch(new CustomEvent("boosted:open-group", { detail: state.activeGroupId }))}>Working in a group. Open group</button> : null}
           {state?.activeExternalSession ? <p className="mb-2 text-xs text-muted-foreground">Working in {state.activeExternalSession.provider === "slack" ? "Slack" : "Telegram"} · {state.activeExternalSession.chatName}</p> : null}
           <AssistantComposer
             key={agentId} ref={composerRef} agentId={agentId} assistantName={assistantName}

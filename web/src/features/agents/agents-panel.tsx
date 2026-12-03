@@ -1,11 +1,12 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
-import { useAppStore } from '@/lib/store';
+import { api as defaultApi } from '@/lib/api';
+import { useAppStore as defaultUseAppStore } from '@/lib/store';
 import { useBoostedApiClient } from '@/lib/api-context';
 import { AssistantPage } from './components/session/assistant-page';
 import { CreateAgentDialog } from './components/session/create-agent-dialog';
-import { apiClient } from './lib/api-client';
+import { apiClient as defaultApiClient } from './lib/api-client';
 import type { AssistantState } from './types/assistant';
 import type { SessionShellState } from './components/session/session-shell';
 import { assistantSummary, shouldAcceptAssistantState } from './lib/assistant-state';
@@ -13,6 +14,11 @@ import { openProvidersEvent } from './events';
 import './agents.css';
 
 export function AgentsPanel({ selectedId, selectAgent, createAgentOpen, onCreateAgentOpenChange }: { selectedId: string; selectAgent(id: string): void; createAgentOpen: boolean; onCreateAgentOpenChange(open: boolean): void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const apiClient = host?.apiClient ?? defaultApiClient;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const { profileId } = useBoostedApiClient();
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: ['agents'], queryFn: apiClient.assistant.list, refetchInterval: 5000 });
@@ -29,14 +35,14 @@ export function AgentsPanel({ selectedId, selectAgent, createAgentOpen, onCreate
     selectAgent,
     openCreateAgent: () => onCreateAgentOpenChange(true),
     createAgent: async (input) => { const agent = await apiClient.assistant.create(input); await queryClient.invalidateQueries({ queryKey: ['agents'] }); selectAgent(agent.id); },
-    selectManagementView: () => window.dispatchEvent(new Event(openProvidersEvent)),
-    selectNavigationView: () => window.dispatchEvent(new Event('boosted:open-project')),
+    selectManagementView: () => dispatch(new Event(openProvidersEvent)),
+    selectNavigationView: () => dispatch(new Event('boosted:open-project')),
     openSidebarChat: async (chat) => {
       const loaded = await api.codexChat(chat.id);
       const project = projects.data?.find((p) => p.repoPath === loaded.chat.cwd);
       if (project) useAppStore.getState().selectProject(project);
       // Selecting a project remounts the docking workspace; dispatch after that render.
-      window.setTimeout(() => window.dispatchEvent(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: chat.id, title: chat.title } })), 100);
+      window.setTimeout(() => dispatch(new CustomEvent('boosted:open-codex-chat', { detail: { threadId: chat.id, title: chat.title } })), 100);
     },
   }), [agents.data, accounts.data, chats.data, projects.data, profileId, queryClient, updateAgent, selectAgent, onCreateAgentOpenChange]);
   return <section className="flex h-full min-h-0 flex-col" aria-label="Agents">

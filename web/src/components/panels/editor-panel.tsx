@@ -1,9 +1,10 @@
+import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, FileCode2, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { useThemeStore } from "@/lib/theme";
 
 const Editor = lazy(() => import("@/lib/monaco"));
@@ -13,6 +14,9 @@ function pathParts(path: string) {
 }
 
 export function EditorPanel() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const theme = useThemeStore((state) => state.resolvedTheme);
   const taskId = useAppStore((state) => state.selectedTaskId);
   const projectId = useAppStore((state) => state.selectedProjectId);

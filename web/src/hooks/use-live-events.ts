@@ -2,7 +2,8 @@ import { mergeHistory } from "@/lib/history";
 import { forgetGroup } from "@/features/groups/lifecycle";
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getToken } from "@/lib/api";
+import { useMachineStore } from "@/lib/machines";
+import { useHostServices } from "@/lib/host-context";
 import { useBoostedApiClient } from "@/lib/api-context";
 import { notifyForLiveEvent } from "@/lib/notifications";
 import { setCachedChatStatus } from "@/lib/codex-chat-status";
@@ -12,7 +13,8 @@ import { assistantSummary, shouldAcceptAssistantState } from "@/features/agents/
 import type { AssistantState, AssistantSummary } from "@/features/agents/types/assistant";
 import type { CodexLiveEvent, LiveEvent } from "@/lib/types";
 
-export function useLiveEvents() {
+export function useLiveEvents(setOffline?: (offline: boolean) => void) {
+  const host = useHostServices();
   const api = useBoostedApiClient();
   const queryClient = useQueryClient();
   const retryRef = useRef<number | undefined>(undefined);
@@ -22,18 +24,22 @@ export function useLiveEvents() {
     let socket: WebSocket | undefined;
 
     const connect = () => {
-      if (disposed || !getToken()) return;
+      const token = useMachineStore.getState().tokens[api.profileId];
+      if (disposed || !token) return;
       const connection = new WebSocket(api.webSocket("/ws"));
       socket = connection;
       connection.addEventListener("open", () => {
-        connection.send(JSON.stringify({ type: "authenticate", token: getToken() }));
+        if (disposed || socket !== connection || useMachineStore.getState().tokens[api.profileId] !== token) return;
+        connection.send(JSON.stringify({ type: "authenticate", token }));
+        setOffline?.(false);
         void queryClient.invalidateQueries({ queryKey: ["groups"] });
         // Recover updates missed during a socket disconnect, including hidden views.
-        for (const kind of ["codex-chat", "codex-chats", "agents", "assistant-state", "agent-integrations", "task", "events"]) {
+        for (const kind of ["projects", "tasks", "codex-chat", "codex-chats", "agents", "assistant-state", "agent-integrations", "task", "events"]) {
           void queryClient.invalidateQueries({ queryKey: [kind] });
         }
       });
       connection.addEventListener("message", (message) => {
+        if (disposed || socket !== connection) return;
         try {
           const event = JSON.parse(message.data) as LiveEvent;
           void notifyForLiveEvent(event, api);
@@ -43,7 +49,7 @@ export function useLiveEvents() {
           }
           if (event.topic === "group.deleted") {
             const id = (event.data as { groupId?: string }).groupId;
-            if (id) forgetGroup(queryClient, id, api.profileId);
+            if (id) forgetGroup(queryClient, id, api.profileId, host);
           } else if (event.topic.startsWith("group.")) void queryClient.invalidateQueries({ queryKey: ["groups"] });
           if (event.topic === "assistant.updated") {
             const next = event.data as AssistantState;
@@ -55,7 +61,7 @@ export function useLiveEvents() {
             }
             queryClient.setQueryData<AssistantSummary[]>(["agents"], (agents) => agents?.map((current) =>
               current.id === next.id && shouldAcceptAssistantState(current, next, next.id) ? assistantSummary(next) : current));
-            window.dispatchEvent(new CustomEvent("boosted:assistant-updated", { detail: event.data }));
+            (host?.dispatch ?? ((event) => window.dispatchEvent(event)))(new CustomEvent("boosted:assistant-updated", { detail: event.data }));
           }
           if (event.topic === "provider-chats.updated") void queryClient.invalidateQueries({ queryKey: ["codex-chats"] });
           if (event.topic.startsWith("task.")) {
@@ -91,7 +97,7 @@ export function useLiveEvents() {
               (incoming.method === "item/completed" && incoming.message?.role === "assistant" && incoming.message.kind === "message" && incoming.message.content.trim())) {
               useUnreadStore.getState().receive(api.profileId, "codex", incoming.threadId);
             }
-            applyCodexEvent(queryClient, event.data as CodexLiveEvent);
+            applyCodexEvent(queryClient, event.data as CodexLiveEvent, host?.workspace.useWorkspaceStore);
             const data = event.data as { threadId?: string; method?: string };
             if (data.method === "turn/completed" && data.threadId) {
               void queryClient.invalidateQueries({ queryKey: ["codex-chat", data.threadId] });
@@ -103,7 +109,10 @@ export function useLiveEvents() {
         }
       });
       connection.addEventListener("close", () => {
-        if (!disposed && socket === connection) retryRef.current = window.setTimeout(connect, 1_500);
+        if (!disposed && socket === connection) {
+          setOffline?.(true);
+          retryRef.current = window.setTimeout(connect, 1_500);
+        }
       });
     };
 
@@ -123,5 +132,5 @@ export function useLiveEvents() {
       if (retryRef.current) window.clearTimeout(retryRef.current);
       socket?.close();
     };
-  }, [api, queryClient]);
+  }, [api, queryClient, host, setOffline]);
 }

@@ -1,3 +1,4 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DndContext, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
@@ -7,9 +8,9 @@ import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api } from "@/lib/api";
+import { api as defaultApi } from "@/lib/api";
 import { boardColumns, taskStatusMeta } from "@/lib/status";
-import { useAppStore } from "@/lib/store";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { Project, Task, TaskStatus } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
 import "./taskboard-panel.css";
@@ -27,6 +28,9 @@ function taskKey(task: Task) {
 }
 
 function BoardCard({ task }: { task: Task }) {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const selectTask = useAppStore((state) => state.selectTask);
   const drag = useDraggable({ id: task.id, data: { task } });
   const style = { transform: CSS.Translate.toString(drag.transform) };
@@ -34,7 +38,7 @@ function BoardCard({ task }: { task: Task }) {
   const hasChanges = task.additions > 0 || task.deletions > 0;
   function openTask() {
     selectTask(task);
-    window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "task" }));
+    dispatch(new CustomEvent("boosted:open-panel", { detail: "task" }));
   }
   return (
     <button
@@ -76,6 +80,9 @@ function BoardColumn({ column, tasks }: { column: typeof boardColumns[number]; t
 }
 
 function TaskListRow({ task }: { task: Task }) {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const selectTask = useAppStore((state) => state.selectTask);
   const selectedTaskId = useAppStore((state) => state.selectedTaskId);
   const column = boardColumns.find((entry) => columnHasStatus(entry, task.status)) ?? boardColumns[0];
@@ -83,7 +90,7 @@ function TaskListRow({ task }: { task: Task }) {
   const hasChanges = task.additions > 0 || task.deletions > 0;
   function openTask() {
     selectTask(task);
-    window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "task" }));
+    dispatch(new CustomEvent("boosted:open-panel", { detail: "task" }));
   }
   return (
     <button
@@ -137,6 +144,10 @@ function TaskToolbar({ search, onSearchChange, filter, onFilterChange }: {
 }
 
 function TaskCollectionPanel({ detailOpen = false }: { detailOpen?: boolean }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TaskFilter>("all");
@@ -160,7 +171,7 @@ function TaskCollectionPanel({ detailOpen = false }: { detailOpen?: boolean }) {
     <div className="panel-root tool-panel">
       <div className="panel-header">
         <div className="panel-title"><Columns3 className="size-3.5" /><span>{detailOpen ? "Tasks" : "Task board"}</span>{!tasks.isLoading && !tasks.error && <span className="task-count" aria-live="polite">{visibleTasks.length === allTasks.length ? allTasks.length : `${visibleTasks.length}/${allTasks.length}`}</span>}</div>
-        <Button size="sm" variant="ghost" aria-label="Create task" onClick={() => window.dispatchEvent(new CustomEvent("boosted:new-task"))}><Plus />New task</Button>
+        <Button size="sm" variant="ghost" aria-label="Create task" onClick={() => dispatch(new CustomEvent("boosted:new-task"))}><Plus />New task</Button>
       </div>
       {!tasks.isLoading && !tasks.error && <TaskToolbar search={search} onSearchChange={setSearch} filter={filter} onFilterChange={setFilter} />}
       <ScrollArea className="min-h-0 flex-1">
@@ -184,6 +195,9 @@ function openBoard(project: Project) {
 }
 
 export function BoardsPanel() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const selectedProjectId = useAppStore((state) => state.selectedProjectId);
   return <div className="full-page-scroll boards-directory"><div className="page-content">

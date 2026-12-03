@@ -1,3 +1,4 @@
+import { useHostServices } from "@/lib/host-context";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronRight, FileDiff, GitBranch, GitCommitHorizontal, LoaderCircle, Minus, Plus, RotateCcw, X } from "lucide-react";
@@ -5,8 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { GitChange, GitCommit } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
 
@@ -31,6 +32,8 @@ function CommitRow({ commit }: { commit: GitCommit }) {
 type GitDiffTarget = { path: string; staged: boolean; diff?: string };
 
 function ChangeSection({ title, changes, staged, projectId, selected, onSelect, onDiscard }: { title: string; changes: GitChange[]; staged: boolean; projectId: string; selected?: GitDiffTarget; onSelect: (target: GitDiffTarget) => void; onDiscard?: (path: string) => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
   const [open, setOpen] = useState(true);
   const queryClient = useQueryClient();
   const action = useMutation({ mutationFn: (paths: string[]) => staged ? api.gitUnstage(projectId, paths) : api.gitStage(projectId, paths), onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["project-git", projectId] }) });
@@ -56,6 +59,8 @@ function diffLineClass(line: string) {
 }
 
 function DiffPane({ projectId, target, onClose }: { projectId: string; target: GitDiffTarget; onClose: () => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
   const diff = useQuery({ queryKey: ["project-git", projectId, "diff", target.path, target.staged], queryFn: () => api.gitDiff(projectId, target.path, target.staged), enabled: !target.diff });
   const content = target.diff ?? diff.data?.diff;
   return <section className="git-diff-pane flex min-h-0 min-w-0 flex-col" aria-label={`Diff for ${target.path}`}>
@@ -68,12 +73,17 @@ function DiffPane({ projectId, target, onClose }: { projectId: string; target: G
 }
 
 export function GitPanel() {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   if (!projectId) return <div className="panel-root tool-panel"><div className="panel-header"><div className="panel-title"><GitBranch className="size-3.5" />Changes</div></div><div className="empty-state min-h-0 flex-1"><GitBranch className="size-8" /><p>Select a project to review its Git changes.</p></div></div>;
   return <ProjectGitPanel key={projectId} projectId={projectId} />;
 }
 
 function ProjectGitPanel({ projectId }: { projectId: string }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const [message, setMessage] = useState("");
   const selectedDiff = useAppStore((state) => state.gitDiffTarget);
   const openGitDiff = useAppStore((state) => state.openGitDiff);

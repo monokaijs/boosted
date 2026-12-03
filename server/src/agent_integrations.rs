@@ -1839,7 +1839,7 @@ async fn session_worker(
             {
                 providers::mark_exhausted(&state, &account).await?;
                 excluded.insert(account.clone());
-                if let Ok(next) = agents::choose_account(&state, None, &excluded).await {
+                if let Ok(next) = agents::choose_account(&state, requested, &excluded).await {
                     account = next;
                     continue;
                 }

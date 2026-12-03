@@ -64,7 +64,7 @@ function json(method: string, body?: unknown): RequestInit {
 type ApiClientOptions = {
   profile: Pick<MachineProfile, "id" | "baseUrl">;
   getToken: () => string | undefined;
-  onUnauthorized?: () => void | Promise<void>;
+  onUnauthorized?: (token?: string) => void | Promise<void>;
 };
 
 export function createBoostedApiClient(options: ApiClientOptions) {
@@ -97,7 +97,7 @@ export function createBoostedApiClient(options: ApiClientOptions) {
     if (response.status === 204) return undefined as T;
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401) await options.onUnauthorized?.();
+      if (response.status === 401) await options.onUnauthorized?.(token);
       throw new ApiError(response.status, body.error ?? body.message ?? `Request failed (${response.status})`);
     }
     return body as T;
@@ -121,7 +121,7 @@ export function createBoostedApiClient(options: ApiClientOptions) {
       activeRequests.delete(controller);
     }
     if (!response.ok) {
-      if (response.status === 401) await options.onUnauthorized?.();
+      if (response.status === 401) await options.onUnauthorized?.(token);
       const body = await response.json().catch(() => ({}));
       throw new ApiError(response.status, body.error ?? body.message ?? `Request failed (${response.status})`);
     }
@@ -260,23 +260,42 @@ export function createBoostedApiClient(options: ApiClientOptions) {
 
 export type BoostedApiClient = ReturnType<typeof createBoostedApiClient>;
 
-let cachedClient: BoostedApiClient | undefined;
-let cachedKey = "";
+const clients = new Map<string, { baseUrl: string; token?: string; api: BoostedApiClient }>();
+
+export function getMachineApiClient(profile: MachineProfile) {
+  const { id, baseUrl } = profile;
+  const token = useMachineStore.getState().tokens[id];
+  const existing = clients.get(id);
+  if (existing && existing.baseUrl === baseUrl && existing.token === token) return existing.api;
+  function currentSession() {
+    const state = useMachineStore.getState();
+    return state.profiles.some((entry) => entry.id === id && entry.baseUrl === baseUrl) && state.tokens[id] === token;
+  }
+  const api = createBoostedApiClient({
+    profile,
+    getToken: () => {
+      if (!currentSession()) throw new ApiError(401, "This machine session has changed.");
+      return token;
+    },
+    onUnauthorized: () => { if (token && currentSession()) return useMachineStore.getState().setToken(id); },
+  });
+  clients.set(id, { baseUrl, token, api });
+  return api;
+}
+
+useMachineStore.subscribe((state) => {
+  for (const [id, cached] of clients) {
+    if (state.tokens[id] !== cached.token || !state.profiles.some((profile) => profile.id === id && profile.baseUrl === cached.baseUrl)) {
+      cached.api.cancelRequests();
+      clients.delete(id);
+    }
+  }
+});
 
 export function getActiveApiClient() {
   const profile = activeMachine();
   if (!profile) throw new ApiError(0, "Add a Boosted machine to continue.");
-  const key = `${profile.id}\0${profile.baseUrl}`;
-  if (!cachedClient || cachedKey !== key) {
-    const profileId = profile.id;
-    cachedClient = createBoostedApiClient({
-      profile,
-      getToken: () => useMachineStore.getState().tokens[profileId],
-      onUnauthorized: () => useMachineStore.getState().setToken(profileId),
-    });
-    cachedKey = key;
-  }
-  return cachedClient;
+  return getMachineApiClient(profile);
 }
 
 export const api = new Proxy({} as BoostedApiClient, {

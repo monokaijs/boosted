@@ -182,15 +182,28 @@ impl CodexClient {
         api_key: Option<String>,
     ) -> AppResult<Self> {
         let claude = ClaudeClient::new(home.to_path_buf(), api_key).await?;
+        Ok(Self::from_claude(claude))
+    }
+
+    pub async fn for_claude_agent(
+        home: &std::path::Path,
+        api_key: Option<String>,
+    ) -> AppResult<Self> {
+        let mut claude = ClaudeClient::new(home.to_path_buf(), api_key).await?;
+        claude.enable_agent_tools();
+        Ok(Self::from_claude(claude))
+    }
+
+    fn from_claude(claude: ClaudeClient) -> Self {
         let (notifications, _) = broadcast::channel(1);
-        Ok(Self {
+        Self {
             claude: Some(claude),
             writer: None,
             pending: Default::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             notifications,
             _child: None,
-        })
+        }
     }
 
     #[cfg(test)]

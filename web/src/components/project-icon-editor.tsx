@@ -1,3 +1,4 @@
+import { useHostServices } from "@/lib/host-context";
 import { useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Upload } from "lucide-react";
@@ -8,15 +9,16 @@ import type { Project } from "@/lib/types";
 import { avatarFromFile } from "@/features/agents/lib/agent-avatar";
 
 export function ProjectIconEditor({ project }: { project: Project }) {
+  const host = useHostServices();
   const input = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const save = useMutation({
     mutationFn: async (file: File | null) => {
-      const client = getActiveApiClient();
+      const client = host?.api ?? getActiveApiClient();
       return client.updateProjectIcon(project.id, file ? await avatarFromFile(file) : null);
     },
     onSuccess: (saved) => {
-      queryClient.setQueryData<Project[]>(["projects"], (projects) => projects?.map((entry) => entry.id === saved.id ? saved : entry));
+      queryClient.setQueryData<Project[]>(["projects"], (projects) => projects?.map((entry) => entry.id === saved.id ? { ...entry, icon: saved.icon } : entry));
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
     },
   });

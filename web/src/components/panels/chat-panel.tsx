@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FormEvent } from "react";
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, MessagesSquare, Bot, Check, ChevronDown, ChevronRight, CircleStop, ExternalLink, FileDiff, FolderOpen, GitBranch, History, ListChecks, ListTodo, LoaderCircle, Plus, RefreshCw, Send, TerminalSquare, UserRound, X } from "lucide-react";
+import { ArrowUpRight, MessagesSquare, Bot, Check, ChevronDown, ChevronRight, CircleStop, ExternalLink, FileDiff, FolderOpen, GitBranch, History, ListChecks, ListTodo, LoaderCircle, Plus, RefreshCw, Send, TerminalSquare, UserRound, Wrench, X } from "lucide-react";
 import { TaskMarkdown, type SaveCheckbox } from "@/components/assistant-ui/task-markdown";
+import { CodexMessageContent } from "@/components/assistant-ui/codex-message-content";
 import { CodexQuestionForm } from "@/components/assistant-ui/codex-question-form";
 import { AgentMentionComposer, agentMention } from "@/components/agent-mention-composer";
 import { AttachmentPreview } from "@/components/attachment-preview";
@@ -12,17 +14,18 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
-import { api } from "@/lib/api";
+import { api as defaultApi } from "@/lib/api";
 import { useBoostedApiClient } from "@/lib/api-context";
-import { machinePreferenceKey, useAppStore } from "@/lib/store";
+import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
 import { openExternalUrl } from "@/lib/runtime";
 import { useWorkspaceState } from "@/lib/workspace-state";
 import { reconcileTail, retainConcurrentHistory } from "@/lib/history";
 import { useOlderHistory } from "@/hooks/use-older-history";
+import { HistoryLoadingSkeleton } from "@/components/history-loading-skeleton";
 import { conversationQueryOptions } from "@/lib/query-client";
 import { taskStatusMeta } from "@/lib/status";
 import type { AssistantSummary } from "@/features/agents/types/assistant";
-import type { CodexAccessOption, CodexCollaborationMode, CodexQuestion, TaskEvent, TaskPlan } from "@/lib/types";
+import type { CodexAccessOption, CodexChatMessage, CodexCollaborationMode, CodexQuestion, TaskEvent, TaskPlan } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
 import "./chat-panel.css";
 
@@ -73,6 +76,8 @@ function GitlabMarkdown({ taskId, issueUrl, content, className }: { taskId: stri
 }
 
 function GitlabDiscussion({ taskId, issueUrl }: { taskId: string; issueUrl: string }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
   const activity = useQuery({ queryKey: ["task-source-activity", taskId], queryFn: () => api.taskSourceActivity(taskId) });
   return <section className="gitlab-discussion" aria-label="GitLab discussion">
     <header className="gitlab-discussion-header">
@@ -115,8 +120,9 @@ function ToolEvent({ event }: { event: TaskEvent }) {
   const revision = typeof event.payload.detailRevision === "string" ? event.payload.detailRevision : undefined;
   const query = useQuery({ queryKey: ["task-event-detail", client.profileId, event.taskId, event.id, revision], queryFn: ({ signal }) => client.taskEventDetail(event.taskId, event.id, signal), enabled: open && Boolean(revision), staleTime: Infinity, gcTime:120_000, retry:false });
   const payload = query.data?.payload ?? event.payload;
+  const message = event.kind === "provider_item" ? payload.message as CodexChatMessage | undefined : undefined;
   const isCommand = event.kind === "command" || event.kind === "command_output";
-  const Icon = isCommand ? TerminalSquare : FileDiff;
+  const Icon = event.kind === "provider_item" ? Wrench : isCommand ? TerminalSquare : FileDiff;
   const title = isCommand ? String(event.payload.label ?? event.payload.command ?? "Command output") : String(event.payload.label ?? event.payload.path ?? "Files changed");
   const detail = String(payload.output ?? payload.diff ?? payload.summary ?? "");
   return (
@@ -130,12 +136,28 @@ function ToolEvent({ event }: { event: TaskEvent }) {
       {open && query.error && <p role="alert" className="p-3 text-xs">{query.error.message} <button type="button" onClick={() => void query.refetch()}>Retry tool details</button></p>}
       {open && revision && query.data && payload.command ? <pre className="px-3 text-xs">{String(payload.command)}</pre> : null}
       {open && detail && <pre className="max-h-72 overflow-auto border-t border-border p-3 font-mono text-[11px] leading-5 text-muted-foreground whitespace-pre-wrap">{detail}</pre>}
+      {open && event.kind === "file_change" && Array.isArray(payload.changes) && payload.changes.map((change, index) =>
+        <pre key={index} className="max-h-72 overflow-auto px-3 py-2 text-xs">{typeof change?.diff === "string"
+          ? [change.path, change.diff].join("\n") : JSON.stringify(change, null, 2)}</pre>)}
+      {open && message && <div className="border-t border-border p-3">
+        <CodexMessageContent content={message.content} attachments={message.attachments} />
+        {message.questions?.map((question, index) => <div key={index}><p>{question.title}</p>
+          {question.options?.length ? <ul>{question.options.map((option, i) => <li key={i}>{option}</li>)}</ul> : null}
+        </div>)}
+      </div>}
     </div>
   );
 }
 
-function TimelineEvent({ event, saveCheckbox, onReply }: { event: TaskEvent; saveCheckbox?: SaveCheckbox; onReply?(name: string, agentId?: string): void }) {
-  if (["command", "command_output", "file_change"].includes(event.kind)) return <ToolEvent event={event} />;
+type SaveTaskCheckbox = (target: string, recordId: string | undefined, edit: Parameters<SaveCheckbox>[0]) => Promise<void>;
+type ReplyToAgent = (name: string, agentId?: string) => void;
+
+const TimelineEvent = memo(function TimelineEvent({ event, saveCheckbox, onReply }: {
+  event: TaskEvent; saveCheckbox?: SaveTaskCheckbox; onReply: ReplyToAgent;
+}) {
+  const host = useHostServices();
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  if (["command", "command_output", "file_change", "provider_item"].includes(event.kind)) return <ToolEvent event={event} />;
   if (event.kind === "status_changed" || event.kind === "system") {
     return <div className="my-3 flex items-center gap-2 text-[11px] text-muted-foreground"><span className="h-px flex-1 bg-border" /><span>{textPayload(event)}</span><span className="h-px flex-1 bg-border" /></div>;
   }
@@ -143,7 +165,7 @@ function TimelineEvent({ event, saveCheckbox, onReply }: { event: TaskEvent; sav
     return <div className="my-3 flex items-center gap-2 text-[11px] text-muted-foreground"><span className="h-px flex-1 bg-border" /><ListChecks className="size-3.5" /><span>Plan updated</span><span className="h-px flex-1 bg-border" /></div>;
   }
   if (event.kind === "reasoning") {
-    return <details className="my-2 rounded-md border border-border/70 bg-background/20 px-3 py-2 text-xs text-muted-foreground"><summary className="cursor-pointer select-none">Reasoning summary</summary><TaskMarkdown className="aui-markdown selectable-text mt-2 leading-5" content={textPayload(event)} components={workspaceFileMarkdownComponents} urlTransform={workspaceMarkdownUrlTransform} /></details>;
+    return <details className="my-2 rounded-md border border-border/70 bg-background/20 px-3 py-2 text-xs text-muted-foreground"><summary className="cursor-pointer select-none">Reasoning summary</summary><TaskMarkdown className="aui-markdown selectable-text mt-2 leading-5" content={textPayload(event) || "No reasoning summary provided."} components={workspaceFileMarkdownComponents} urlTransform={workspaceMarkdownUrlTransform} /></details>;
   }
   const user = event.kind === "user_message";
   const error = event.kind === "error";
@@ -154,18 +176,40 @@ function TimelineEvent({ event, saveCheckbox, onReply }: { event: TaskEvent; sav
         <div className="mb-1 text-[10px] text-muted-foreground">{user ? event.actorName ?? "You" : error ? "Error" : String(event.payload.agentName ?? "Codex")}</div>
         <div className={cn("selectable-text text-[13px] leading-5", user && "inline-block whitespace-pre-wrap rounded-lg bg-primary/10 px-3 py-2 text-left", error && "whitespace-pre-wrap text-destructive", !user && !error && "aui-markdown")}>
           {!error
-            ? <TaskMarkdown className="aui-markdown" content={textPayload(event)} saveCheckbox={saveCheckbox} components={workspaceFileMarkdownComponents} urlTransform={workspaceMarkdownUrlTransform} />
+            ? <TaskMarkdown className="aui-markdown" content={textPayload(event)} saveCheckbox={saveCheckbox ? (edit) => saveCheckbox("event", String(event.id), edit) : undefined} components={workspaceFileMarkdownComponents} urlTransform={workspaceMarkdownUrlTransform} />
             : textPayload(event)}
         </div>
         {user && Array.isArray(event.payload.agentNames) && event.payload.agentNames.length > 0 && <p className="mt-1 text-[10px] text-muted-foreground">{event.payload.agentNames.join(", ")} notified</p>}
-        {typeof event.payload.chatId === "string" && <button type="button" className="task-agent-chat-link" onClick={() => window.dispatchEvent(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: event.payload.chatId } }))}>
+        {typeof event.payload.chatId === "string" && <button type="button" className="task-agent-chat-link" onClick={() => dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: event.payload.chatId } }))}>
           <MessagesSquare className="size-4" /><span><strong>Open chat</strong><small>Continue with {String(event.payload.agentName ?? "the agent")}</small></span><ArrowUpRight className="size-4" />
         </button>}
         {typeof event.payload.agentName === "string" && onReply && <button type="button" className="task-agent-reply" onClick={() => onReply(event.payload.agentName as string, typeof event.payload.agentId === "string" ? event.payload.agentId : undefined)}>Reply to {event.payload.agentName}</button>}
       </div>
     </article>
   );
-}
+});
+
+const TaskEventList = memo(function TaskEventList({ ordered, saveCheckbox, onReply }: {
+  ordered: TaskEvent[]; saveCheckbox?: SaveTaskCheckbox; onReply: ReplyToAgent;
+}) {
+  const commentIds = new Set(ordered.map((event) => event.payload.commentId));
+  const roots: TaskEvent[] = [];
+  const replies = new Map<string, TaskEvent[]>();
+  for (const event of ordered) {
+    const parent = event.payload.replyTo;
+    if (!parent || !commentIds.has(parent)) roots.push(event);
+    if (typeof parent === "string") {
+      const siblings = replies.get(parent);
+      if (siblings) siblings.push(event);
+      else replies.set(parent, [event]);
+    }
+  }
+  return roots.map((event) => <div key={event.id} data-history-id={event.id}>
+    <TimelineEvent event={event} saveCheckbox={["user_message", "agent_message"].includes(event.kind) ? saveCheckbox : undefined} onReply={onReply} />
+    {typeof event.payload.commentId === "string" && <div className="task-comment-replies">{replies.get(event.payload.commentId)?.map((reply) =>
+      <div key={reply.id} data-history-id={reply.id}><TimelineEvent event={reply} onReply={onReply} /></div>)}</div>}
+  </div>);
+});
 
 function chatTitle(prompt: string) {
   const firstLine = prompt.trim().split("\n").find(Boolean)?.replace(/\s+/g, " ") ?? "New chat";
@@ -173,6 +217,11 @@ function chatTitle(prompt: string) {
 }
 
 export function NewChatPanel() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const [prompt, setPrompt] = useWorkspaceState(`new-chat:${projectId ?? "none"}:draft`, "");
   const [model, setModel] = useState(() => localStorage.getItem(machinePreferenceKey("boosted.codex.model")) ?? "");
@@ -187,9 +236,10 @@ export function NewChatPanel() {
   const selectCodexChat = useAppStore((state) => state.selectCodexChat);
   const queryClient = useQueryClient();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const project = projects.data?.find((entry) => entry.id === projectId);
-  const branches = useQuery({ queryKey: ["branches", projectId], queryFn: () => api.projectBranches(projectId!), enabled: Boolean(projectId) });
-  const branch = useQuery({ queryKey: ["project-branch", projectId], queryFn: () => api.projectBranch(projectId!), enabled: Boolean(projectId), staleTime: 0 });
+  const selectedProject = projects.data?.find((entry) => entry.id === projectId);
+  const project = selectedProject?.repositoryAvailable === false ? undefined : selectedProject;
+  const branches = useQuery({ queryKey: ["branches", projectId], queryFn: () => api.projectBranches(projectId!), enabled: Boolean(project) });
+  const branch = useQuery({ queryKey: ["project-branch", projectId], queryFn: () => api.projectBranch(projectId!), enabled: Boolean(project), staleTime: 0 });
   const switchBranch = useMutation({
     mutationFn: ({ id, branch }: { id: string; branch: string }) => api.switchProjectBranch(id, branch),
     onMutate: ({ id }) => queryClient.cancelQueries({ queryKey: ["project-branch", id], exact: true }),
@@ -259,7 +309,7 @@ export function NewChatPanel() {
       selectCodexChat(chat.id);
       setPrompt("");
       void queryClient.invalidateQueries({ queryKey: ["codex-chats"] });
-      window.dispatchEvent(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: chat.id, title: chatTitle(prompt) } }));
+      dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: chat.id, title: chatTitle(prompt) } }));
     },
   });
 
@@ -284,7 +334,7 @@ export function NewChatPanel() {
                 <DropdownMenuContent align="start" className="w-64">
                   <DropdownMenuLabel>Project</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={project.id} onValueChange={(id) => { const next = projects.data?.find((entry) => entry.id === id); if (next) selectProject(next); }}>
-                    {projects.data?.map((entry) => <DropdownMenuRadioItem key={entry.id} value={entry.id}><span className="truncate">{entry.name}</span></DropdownMenuRadioItem>)}
+                    {projects.data?.map((entry) => <DropdownMenuRadioItem key={entry.id} value={entry.id} disabled={entry.repositoryAvailable === false}><span className="truncate">{entry.name}</span></DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -342,7 +392,7 @@ export function NewChatPanel() {
             {codexOptions.error && <p className="mt-2 text-xs text-destructive">{codexOptions.error.message}</p>}
           </>
         ) : (
-          <div className="mt-4 grid justify-items-start gap-3 text-sm text-muted-foreground"><p>Open a Git repository folder before starting a Codex chat.</p><Button onClick={() => window.dispatchEvent(new CustomEvent("boosted:open-project"))}><FolderOpen />Open project</Button></div>
+          <div className="mt-4 grid justify-items-start gap-3 text-sm text-muted-foreground"><p>{selectedProject ? "This project’s repository folder is unavailable." : "Open a Git repository folder before starting a Codex chat."}</p><Button onClick={() => dispatch(new CustomEvent("boosted:open-project"))}><FolderOpen />Open project</Button></div>
         )}
       </div>
     </div>
@@ -350,6 +400,9 @@ export function NewChatPanel() {
 }
 
 export function TaskPanel({ onClose }: { onClose?: () => void } = {}) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const client = useBoostedApiClient();
   const selectedTaskId = useAppStore((state) => state.selectedTaskId);
   const [message, setMessage] = useWorkspaceState(`task:${selectedTaskId ?? "none"}:draft`, "");
@@ -389,7 +442,27 @@ export function TaskPanel({ onClose }: { onClose?: () => void } = {}) {
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["task", selectedTaskId] }); void queryClient.invalidateQueries({ queryKey: ["tasks"] }); },
   });
   const stop = useMutation({ mutationFn: () => api.stopTask(selectedTaskId!), onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["task", selectedTaskId] }) });
-  const ordered = useMemo(() => [...(events.data?.messages ?? [])].sort((a, b) => a.id - b.id), [events.data]);
+  const ordered = useMemo(() => [...(events.data?.messages ?? [])].sort((a, b) => a.id - b.id), [events.data?.messages]);
+
+  const saveCheckbox = useCallback<SaveTaskCheckbox>(async (target, recordId, edit) => {
+    try { await api.toggleMarkdownCheckbox(`/tasks/${encodeURIComponent(selectedTaskId!)}`, target, recordId, edit); }
+    finally {
+      void queryClient.invalidateQueries({ queryKey: ["task", selectedTaskId] });
+      void queryClient.invalidateQueries({ queryKey: ["events", selectedTaskId] });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    }
+  }, [queryClient, selectedTaskId]);
+
+  const replyToAgent = useCallback<ReplyToAgent>((name, agentId) => {
+    const currentName = agents.data?.find((agent) => agent.id === agentId)?.profile.name ?? name;
+    const mention = agentMention(currentName);
+    setMessage((draft) => draft.startsWith(`${mention} `) ? draft : `${mention} ${draft}`);
+    requestAnimationFrame(() => {
+      const input = commentInput.current;
+      input?.focus();
+      if (input) input.setSelectionRange(input.value.length, input.value.length);
+    });
+  }, [agents.data, setMessage]);
 
   if (!selectedTaskId) return <div className="empty-state"><ListTodo className="size-8" /><p>Select a task to open its details and chat.</p></div>;
   const meta = task.data ? taskStatusMeta[task.data.status] : undefined;
@@ -401,23 +474,6 @@ export function TaskPanel({ onClose }: { onClose?: () => void } = {}) {
   const planMarkdown = task.data?.plan?.markdown?.trim() || documentStep?.step;
   const planSteps = task.data?.plan?.steps.filter((step) => step !== documentStep && !(task.data?.plan?.steps.length === 1 && step.step.trim() === task.data.plan.markdown?.trim())) ?? [];
   const gitlabSource = task.data?.source?.provider === "gitlab" && task.data.source.externalUrl ? task.data.source : undefined;
-
-  async function saveCheckbox(target: string, recordId: string | undefined, edit: Parameters<SaveCheckbox>[0]) {
-    try { await api.toggleMarkdownCheckbox(`/tasks/${encodeURIComponent(selectedTaskId!)}`, target, recordId, edit); }
-    finally {
-      void queryClient.invalidateQueries({ queryKey: ["task", selectedTaskId] });
-      void queryClient.invalidateQueries({ queryKey: ["events", selectedTaskId] });
-      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
-    }
-  }
-
-  function replyToAgent(name: string, agentId?: string) {
-    const currentName = agents.data?.find((agent) => agent.id === agentId)?.profile.name ?? name;
-    const mention = agentMention(currentName);
-    const draft = message.startsWith(`${mention} `) ? message : `${mention} ${message}`;
-    setMessage(draft);
-    requestAnimationFrame(() => { commentInput.current?.focus(); commentInput.current?.setSelectionRange(draft.length, draft.length); });
-  }
 
   function sendMessage() {
     if (message.trim() && !send.isPending) send.mutate();
@@ -459,19 +515,16 @@ export function TaskPanel({ onClose }: { onClose?: () => void } = {}) {
       <div ref={transcript} className="flex min-h-0 flex-1 flex-col">
       <ScrollArea className="chat-scroll min-h-0 flex-1 px-4">
         <div className="mx-auto max-w-3xl py-3">
+          {history.loading && <HistoryLoadingSkeleton />}
           {task.data && <section className="mb-4 px-1 pb-2">{gitlabSource
             ? <GitlabMarkdown key={`${selectedTaskId}:gitlab-description`} taskId={selectedTaskId} issueUrl={gitlabSource.externalUrl!} className="aui-markdown text-xs" content={task.data.description} />
             : <TaskMarkdown key={`${selectedTaskId}:description`} className="aui-markdown text-xs" content={task.data.description} saveCheckbox={active ? undefined : (edit) => saveCheckbox("description", undefined, edit)} components={workspaceFileMarkdownComponents} urlTransform={workspaceMarkdownUrlTransform} />}
             {task.data.attachments.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{task.data.attachments.map((attachment) => <AttachmentPreview deferImages key={attachment.id} name={attachment.name} mimeType={attachment.mimeType} sourceKey={`${task.data!.id}:${attachment.id}`} load={() => api.taskAttachment(task.data!.id, attachment.id)} />)}</div>}</section>}
           {gitlabSource && <GitlabDiscussion taskId={selectedTaskId} issueUrl={gitlabSource.externalUrl!} />}
           <div className="mb-1 flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.1em] text-muted-foreground"><span>Comments</span><span className="h-px flex-1 bg-border" /></div>
-          {history.hasOlder && <button type="button" className="text-xs text-muted-foreground underline" disabled={history.loading} onClick={()=>void history.loadOlder()}>{history.loading ? "Loading earlier messages…" : "Load earlier messages"}</button>}
           {(history.error || events.error) && <p role="alert" className="text-xs text-destructive">{history.error ?? events.error?.message} <button type="button" onClick={()=>history.error ? void history.loadOlder() : void events.refetch()}>Retry messages</button></p>}
           {ordered.length === 0 && events.isLoading && <div className="py-16 text-center text-xs text-muted-foreground">Loading comments…</div>}
-          {ordered.filter((event) => !event.payload.replyTo || !ordered.some((parent) => parent.payload.commentId === event.payload.replyTo)).map((event) => <div key={event.id} data-history-id={event.id}>
-            <TimelineEvent event={event} saveCheckbox={!active && ["user_message", "agent_message"].includes(event.kind) ? (edit) => saveCheckbox("event", String(event.id), edit) : undefined} onReply={replyToAgent} />
-            {typeof event.payload.commentId === "string" && <div className="task-comment-replies">{ordered.filter((reply) => reply.payload.replyTo === event.payload.commentId).map((reply) => <div key={reply.id} data-history-id={reply.id}><TimelineEvent event={reply} onReply={replyToAgent} /></div>)}</div>}
-          </div>)}
+          <TaskEventList ordered={ordered} saveCheckbox={active ? undefined : saveCheckbox} onReply={replyToAgent} />
           {questionEvent && pendingQuestions.length > 0 && <div className="my-3"><CodexQuestionForm requestId={`${selectedTaskId}:${questionEvent.id}`} questions={pendingQuestions} onSubmit={async (answers) => { await answerQuestions.mutateAsync(answers); }} /></div>}
           {task.data?.plan && <section className="my-4 px-1 py-3" aria-label="Task plan">
             <div className="mb-2 flex flex-wrap items-center gap-2">

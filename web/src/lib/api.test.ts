@@ -139,7 +139,7 @@ describe("Boosted API client", () => {
   });
 
   it("fetches generated chat files through the authenticated remote server", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async () => new Response(new Blob(["report"]), {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response("report", {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",

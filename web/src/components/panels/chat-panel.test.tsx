@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { machinePreferenceKey, useAppStore } from "@/lib/store";
 import { applyCodexEvent } from "@/lib/codex-chat-state";
+import * as messageFormat from "@/lib/codex-message-format";
+import * as modeSelect from "@/components/assistant-ui/codex-mode-select";
 import { useWorkspaceStore } from "@/lib/workspace-state";
 import type { Task, TaskEvent } from "@/lib/types";
 
@@ -119,6 +121,23 @@ it("compacts Codex commentary and tool calls into one clean activity group", asy
   expect(activity).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText("I’ll inspect the current chat layout.")).toBeInTheDocument();
   expect(screen.getByText("Command · completed")).toBeInTheDocument();
+});
+
+it("keeps interleaved replies, questions and tool activity in provider order", async () => {
+  api.codexChat.mockResolvedValueOnce({
+    chat: { id: "chat-a", title: "Chart", status: "idle", cwd: "/repo" },
+    messages: [
+      { id: "call", role: "assistant", kind: "tool", content: "**Chart**" },
+      { id: "reply", role: "assistant", kind: "message", phase: "final_answer", content: "First chart" },
+      { id: "result", role: "assistant", kind: "tool", content: "**Tool error**" },
+      { id: "question", role: "assistant", kind: "message", content: "", questions: [{ title: "Retry the chart?" }] },
+    ],
+  });
+  const { container } = renderPanel(<CodexChatPanel threadId="chat-a" />);
+  await screen.findByText("First chart");
+  expect(Array.from(container.querySelectorAll('[id^="codex-message-"]'), (row) => row.id)).toEqual([
+    "codex-message-activity-call", "codex-message-reply", "codex-message-activity-result", "codex-message-question",
+  ]);
 });
 
 it("keeps the current Codex activity open while work is running", async () => {
@@ -354,6 +373,55 @@ describe("sending in place", () => {
 });
 
 describe("message entrance", () => {
+  it("updates a streamed answer without reparsing or measuring completed turns", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const past = Array.from({ length: 12 }, (_, i) => [
+      { id: `user-${i}`, role: "user", kind: "message", content: `History prompt ${i}` },
+      { id: `work-${i}`, role: "assistant", kind: "message", phase: "commentary", content: `History work ${i}` },
+      { id: `tool-${i}`, role: "assistant", kind: "tool", content: "**Command**" },
+      { id: `answer-${i}`, role: "assistant", kind: "message", phase: "final_answer", content: `History answer ${i}` },
+    ]).flat();
+    api.codexChat.mockResolvedValueOnce({ chat: { id: "chat-a", status: "active", cwd: "/repo" }, messages: [
+      ...past, { id: "prompt", role: "user", kind: "message", content: "Next" },
+      { id: "answer", role: "assistant", kind: "message", phase: "final_answer", content: "Live" },
+    ] });
+    const view = render(<QueryClientProvider client={client}><CodexChatPanel threadId="chat-a" /></QueryClientProvider>);
+    await waitFor(() => expect(document.getElementById("codex-message-answer")).toHaveTextContent("Live"));
+    // Include an expanded historical activity and let initial navigation layout finish.
+    fireEvent.click(screen.getAllByRole("button", { name: /Worked for/ })[0]);
+    await screen.findByText("History work 0");
+    const composer = screen.getByPlaceholderText("Message Codex...");
+    fireEvent.change(composer, { target: { value: "An unfinished draft" } });
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    const parse = vi.spyOn(messageFormat, "parseCodexMessage");
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const controls = vi.spyOn(modeSelect, "CodexModeSelect");
+    try {
+      for (let i = 1; i <= 6; i++) {
+        act(() => applyCodexEvent(client, { threadId: "chat-a", turnId: "live-turn", method: "item/agentMessage/delta", itemId: "answer", delta: String(i) }));
+        await waitFor(() => expect(document.getElementById("codex-message-answer")).toHaveTextContent("Live" + "123456".slice(0, i)));
+      }
+      expect({
+        historicalParses: parse.mock.calls.filter(([text]) => text.startsWith("History ")).length,
+        historicalMeasurements: measure.mock.contexts.filter((element) => element instanceof HTMLElement && element.id.startsWith("codex-message-user-")).length,
+      }).toEqual({ historicalParses: 0, historicalMeasurements: 0 });
+      expect(controls).not.toHaveBeenCalled();
+      expect(composer).toHaveValue("An unfinished draft");
+
+      const row = document.getElementById("codex-message-activity-work-0")!;
+      act(() => applyCodexEvent(client, {
+        threadId: "chat-a", turnId: "past-turn", method: "item/completed",
+        message: { id: "tool-0", role: "assistant", kind: "tool", content: "**Command finished**" },
+      }));
+      expect(await within(row).findByText("Command finished")).toBeVisible();
+      expect(document.getElementById("codex-message-activity-work-0")).toBe(row);
+      expect(document.getElementById("codex-message-answer")).toHaveTextContent("Live123456");
+    } finally {
+      parse.mockRestore(); measure.mockRestore(); controls.mockRestore();
+      view.unmount(); client.clear();
+    }
+  });
+
   it("animates task messages on entrance and preserves their nodes on updates", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const messages: TaskEvent[] = [
@@ -416,6 +484,15 @@ describe("message entrance", () => {
 });
 
 describe("planning in chats", () => {
+  it("skips branch requests for an unavailable checkout", async () => {
+    api.projects.mockResolvedValue([{ id: "project-a", name: "Project", repoPath: "/repo", repositoryAvailable: false }]);
+    renderPanel(<NewChatPanel />);
+
+    expect(await screen.findByText("This project’s repository folder is unavailable.")).toBeInTheDocument();
+    expect(api.projectBranch).not.toHaveBeenCalled();
+    expect(api.projectBranches).not.toHaveBeenCalled();
+  });
+
   it("shows the checked-out branch, removes Local, and waits for branch switching before sending", async () => {
     api.projects.mockResolvedValue([{ id: "project-a", name: "Project", repoPath: "/repo", defaultBranch: "obsolete" }]);
     let finishSwitch!: (result: { branch: string }) => void;
@@ -656,15 +733,17 @@ describe("Codex attachments", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const result = render(<QueryClientProvider client={client}><CodexChatPanel threadId="chat-a" /></QueryClientProvider>);
     const preview = await screen.findByRole("button", { name: "View saved.png" });
-    expect(api.workspaceFile).not.toHaveBeenCalled();
+    expect(await within(preview).findByRole("img", { name: "saved.png" })).toHaveAttribute("src", "blob:image");
     fireEvent.click(preview);
-    expect(await screen.findByRole("img", { name: "saved.png" })).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog")).getByRole("img", { name: "saved.png" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(api.workspaceFile).toHaveBeenCalledWith({ kind: "codex", id: "chat-a" }, "/uploads/saved.png");
     act(() => applyCodexEvent(client, { threadId: "chat-a", turnId: "turn", method: "item/completed", message: { id: "live", role: "assistant", kind: "tool", content: "**Screenshot**", attachments: [{ name: "live.png", mimeType: "image/png", path: "/uploads/live.png" }] } }));
     fireEvent.click(await screen.findByRole("button", { name: /Worked for \d+s/ }));
     fireEvent.click(await screen.findByText("Screenshot", { selector: "span" }));
-    fireEvent.click(await screen.findByRole("button", { name: "View live.png" }));
+    const livePreview = await screen.findByRole("button", { name: "View live.png" });
+    expect(await within(livePreview).findByRole("img", { name: "live.png" })).toHaveAttribute("src", "blob:image");
+    fireEvent.click(livePreview);
     expect(screen.getByRole("dialog", { name: "live.png" })).toBeInTheDocument();
     expect(screen.queryByText("[Image attachment]")).not.toBeInTheDocument();
     result.unmount(); client.clear();
@@ -677,7 +756,7 @@ describe("Codex attachments", () => {
     });
     renderPanel(<CodexChatPanel threadId="chat-a" />);
     const image = await screen.findByRole("button", { name: "View saved.png" });
-    expect(api.workspaceFile).not.toHaveBeenCalled();
+    expect(await within(image).findByRole("img", { name: "saved.png" })).toBeVisible();
     const bubble = screen.getByText("Review this image").closest(".selectable-text");
     expect(bubble).toBeInTheDocument();
     expect(bubble).not.toContainElement(image);
@@ -775,6 +854,19 @@ it("loads historical file diffs on demand through the same tool cache", async ()
   expect(api.codexToolDetail).toHaveBeenCalledTimes(1);
   fireEvent.click(file); await act(async () => { await Promise.resolve(); });
   expect(api.codexToolDetail).toHaveBeenCalledTimes(1);
+});
+
+it("opens provider blocks in the task timeline with their attachments and question options", async () => {
+  api.taskEvents.mockResolvedValue([{ id: 98, taskId: task.id, kind: "provider_item", payload: { label: "Assistant message", detailRevision: "r1" }, createdAt: "now" }]);
+  api.taskEventDetail.mockResolvedValueOnce({ payload: { message: {
+    content: "Choose a chart", questions: [{ title: "Which format?", options: ["Daily", "Weekly"] }],
+    attachments: [{ name: "chart.png", mimeType: "image/png", url: "https://example.org/chart.png" }],
+  } } });
+  renderPanel(<TaskPanel />);
+  fireEvent.click(await screen.findByRole("button", { name: "Assistant message" }));
+  expect(await screen.findByText("Choose a chart")).toBeInTheDocument();
+  expect(screen.getByText("Weekly")).toBeInTheDocument();
+  expect(screen.getByLabelText("Message attachments")).toBeInTheDocument();
 });
 
 it("lazy-loads legacy task command events only when expanded, with retry and caching", async () => {

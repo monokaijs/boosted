@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type CSSProperties } from "react";
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
@@ -10,12 +11,15 @@ import {
   type AssistantRuntime,
   type ThreadMessageLike,
   useAuiState,
+  useAui,
+  unstable_useThreadMessageIds,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { ArrowDown, ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, FileDiff, FilePenLine, FileText, LoaderCircle, MessageSquareText, Plus, Search, Square, Terminal, TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 import { CodexToolDisclosure, CodexDetailScope, codexToolDetailQuery } from "@/components/assistant-ui/codex-tool-detail";
-import { reconcileTail, retainConcurrentHistory } from "@/lib/history";
+import { codexThreadQuery } from "@/lib/codex-chat-state";
 import { useOlderHistory } from "@/hooks/use-older-history";
+import { HistoryLoadingSkeleton } from "@/components/history-loading-skeleton";
 import { CodexThreadLayout } from "./codex-thread-layout";
 import { CodexMessageContent, CodexMessageText } from "@/components/assistant-ui/codex-message-content";
 import { CodexQuestionForm } from "@/components/assistant-ui/codex-question-form";
@@ -26,18 +30,18 @@ import { WorkspaceAttachment, WorkspaceFileProvider } from "@/components/assista
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useBoostedApiClient } from "@/lib/api-context";
-import { pinWorkspaceValue, useWorkspaceState, useWorkspaceStore } from "@/lib/workspace-state";
-import { conversationQueryOptions } from "@/lib/query-client";
+import { pinWorkspaceValue as defaultPinWorkspaceValue, useWorkspaceState, useWorkspaceStore as defaultUseWorkspaceStore } from "@/lib/workspace-state";
 import { chatActivity, setCachedChatStatus } from "@/lib/codex-chat-status";
-import { machinePreferenceKey, useAppStore } from "@/lib/store";
+import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { CodexAccessOption, CodexAttachment, CodexChatMessage, CodexChatThread, CodexCollaborationMode, CodexFileChange, MessageAttachment } from "@/lib/types";
 import "./chat-panel.css";
 import "./codex-chat-panel.css";
 
-function CodexSendButton({ disabled, hasAttachments, onSendAttachments }: { disabled: boolean; hasAttachments: boolean; onSendAttachments: () => void }) {
+function CodexSendButton({ disabled, hasAttachments }: { disabled: boolean; hasAttachments: boolean }) {
+  const aui = useAui();
   const empty = useAuiState((state) => state.composer.isEmpty);
   return empty && hasAttachments
-    ? <Button type="button" className="codex-send-button" size="icon-sm" title="Send message" disabled={disabled} onClick={onSendAttachments}><ArrowUp /></Button>
+    ? <Button type="button" className="codex-send-button" size="icon-sm" title="Send message" disabled={disabled} onClick={() => aui.thread.append({ role: "user", content: [] })}><ArrowUp /></Button>
     : <Button asChild className="codex-send-button" size="icon-sm" disabled={disabled} title="Send message"><ComposerPrimitive.Send><ArrowUp /></ComposerPrimitive.Send></Button>;
 }
 
@@ -85,6 +89,7 @@ type CodexChangesSummary = {
 };
 
 function messagesWithOutbox(messages: CodexChatMessage[], outbox: CodexOutboxMessage[]): CodexDisplayMessage[] {
+  if (!outbox.length) return messages;
   const result: CodexDisplayMessage[] = [...messages];
   for (const pending of outbox) {
     const confirmedIndex = result.findIndex((message) => message.id === pending.id);
@@ -98,6 +103,7 @@ function messagesWithOutbox(messages: CodexChatMessage[], outbox: CodexOutboxMes
   return result;
 }
 
+const replyIdsCache = new WeakMap<CodexChatMessage, string[]>();
 const CodexRetryContext = createContext<(id: string) => void>(() => undefined);
 
 function UserMessage() {
@@ -143,14 +149,10 @@ function runningActivityDuration(startedAt: string | undefined, fallback: number
   return Math.max(0, Math.floor((Date.now() - (Number.isFinite(started) ? started : fallback)) / 1000));
 }
 
-function ActivityMessage() {
-  const id = useAuiState((state) => state.message.id);
-  const activity = useAuiState((state) => state.message.metadata.custom.activity as CodexActivity);
-  const [open, setOpen] = useState(activity.running);
+function ActivityDuration({ activity }: { activity: CodexActivity }) {
   const fallbackStart = useRef(Date.now());
   const [elapsedSeconds, setElapsedSeconds] = useState(() => activity.durationSeconds ?? runningActivityDuration(activity.startedAt, fallbackStart.current));
 
-  useEffect(() => setOpen(activity.running), [activity.running]);
   useEffect(() => {
     if (!activity.running) {
       if (activity.durationSeconds !== undefined) setElapsedSeconds(activity.durationSeconds);
@@ -162,29 +164,42 @@ function ActivityMessage() {
     return () => window.clearInterval(timer);
   }, [activity.durationSeconds, activity.running, activity.startedAt]);
 
-  const label = `${activity.running ? "Working" : "Worked"} for ${formatActivityDuration(elapsedSeconds)}`;
+  return <span>{activity.running ? "Working" : "Worked"} for {formatActivityDuration(elapsedSeconds)}</span>;
+}
+
+const ActivityItemRow = memo(function ActivityItemRow({ item }: { item: CodexActivityItem }) {
+  if (item.type === "commentary") {
+    return <div className="codex-activity-commentary"><CodexMessageContent content={item.content} attachments={item.attachments} /></div>;
+  }
+  const Icon = activityIcon(item);
+  return <CodexToolDisclosure id={item.id} revision={item.detailRevision} content={item.content} attachments={item.attachments} className="codex-activity-item" bodyClassName="codex-activity-item-body">
+    <summary>
+      <Icon aria-hidden="true" />
+      <span>{item.label}</span>
+      <ChevronDown aria-hidden="true" className="codex-activity-item-chevron" />
+    </summary>
+  </CodexToolDisclosure>;
+});
+
+function ActivityMessage() {
+  const id = useAuiState((state) => state.message.id);
+  const activity = useAuiState((state) => state.message.metadata.custom.activity as CodexActivity);
+  const [open, setOpen] = useState(activity.running);
+  const [opened, setOpened] = useState(activity.running);
+  useEffect(() => {
+    setOpen(activity.running);
+    if (activity.running) setOpened(true);
+  }, [activity.running]);
   return (
     <MessagePrimitive.Root id={`codex-message-${id}`} className="chat-message-enter codex-message-column codex-activity-message">
-      <button type="button" className="codex-activity-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <span>{label}</span>
+      <button type="button" className="codex-activity-toggle" aria-expanded={open} onClick={() => { setOpened(true); setOpen((value) => !value); }}>
+        <ActivityDuration activity={activity} />
         <ChevronDown aria-hidden="true" />
         <span className="codex-activity-rule" aria-hidden="true" />
       </button>
       <div className="codex-activity-disclosure" data-open={open ? "true" : "false"}>
         <div className="codex-activity-disclosure-inner" aria-hidden={!open} inert={!open}>
-          {activity.items.map((item) => {
-            if (item.type === "commentary") {
-              return <div key={item.id} className="codex-activity-commentary"><CodexMessageContent content={item.content} attachments={item.attachments} /></div>;
-            }
-            const Icon = activityIcon(item);
-            return <CodexToolDisclosure key={item.id} id={item.id} revision={item.detailRevision} content={item.content} attachments={item.attachments} className="codex-activity-item" bodyClassName="codex-activity-item-body">
-              <summary>
-                <Icon aria-hidden="true" />
-                <span>{item.label}</span>
-                <ChevronDown aria-hidden="true" className="codex-activity-item-chevron" />
-              </summary>
-            </CodexToolDisclosure>;
-          })}
+          {(open || opened) && activity.items.map((item) => <ActivityItemRow key={item.id} item={item} />)}
         </div>
       </div>
     </MessagePrimitive.Root>
@@ -199,12 +214,18 @@ function ChangeStats({ additions, deletions }: { additions: number; deletions: n
   return <span className="codex-change-stats"><b>+{additions}</b><i>−{deletions}</i></span>;
 }
 
-function openChangesPanel(path?: string, diff?: string) {
+function useOpenChangesPanel() {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  return (path?: string, diff?: string) => {
   useAppStore.getState().openGitDiff(path ? { path, staged: false, ...(diff ? { diff } : {}) } : undefined);
-  window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "git" }));
+  dispatch(new CustomEvent("boosted:open-panel", { detail: "git" }));
+  };
 }
 
 function RunChangesToast({ summary }: { summary: CodexChangesSummary }) {
+  const openChangesPanel = useOpenChangesPanel();
   return <button type="button" className="codex-run-changes-toast" aria-label={`View ${changeCountLabel(summary.files.length)} changed`} aria-live="polite" onClick={() => openChangesPanel()}>
     <span>{changeCountLabel(summary.files.length)} changed</span>
     <ChangeStats additions={summary.additions} deletions={summary.deletions} />
@@ -212,6 +233,7 @@ function RunChangesToast({ summary }: { summary: CodexChangesSummary }) {
 }
 
 function ChangeFileButton({ change }: { change: DisplayFileChange }) {
+  const openChangesPanel = useOpenChangesPanel();
   const api = useBoostedApiClient();
   const thread = useContext(CodexDetailScope);
   const client = useQueryClient();
@@ -237,6 +259,7 @@ function ChangeFileButton({ change }: { change: DisplayFileChange }) {
 }
 
 function ChangesMessage() {
+  const openChangesPanel = useOpenChangesPanel();
   const id = useAuiState((state) => state.message.id);
   const summary = useAuiState((state) => state.message.metadata.custom.changesSummary as CodexChangesSummary);
   const [expanded, setExpanded] = useState(false);
@@ -262,8 +285,10 @@ function AssistantMessage() {
   const kind = useAuiState((state) => String(state.message.metadata.custom.kind ?? "message"));
   const label = useAuiState((state) => String(state.message.metadata.custom.label ?? "Tool call"));
   const revision = useAuiState((state) => state.message.metadata.custom.detailRevision as string | undefined);
+  const attachments = useAuiState((state) => state.message.metadata.custom.attachments as MessageAttachment[] | undefined);
   const content = useAuiState((state) => state.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n\n"));
 
+  const hasQuestions = useAuiState((state) => Boolean((state.message.metadata.custom.questions as CodexChatMessage["questions"])?.length));
   if (kind === "activity") return <ActivityMessage />;
   if (kind === "changes") return <ChangesMessage />;
 
@@ -273,7 +298,7 @@ function AssistantMessage() {
   if (kind === "tool" || kind === "reasoning") {
     return (
       <MessagePrimitive.Root id={`codex-message-${id}`} className="codex-message-column py-0.5">
-        <CodexToolDisclosure id={id} revision={revision} content={content} className="group rounded-xl bg-secondary/50 text-xs" bodyClassName="max-h-72 overflow-auto border-t border-border/50 px-3 py-2 text-xs">
+        <CodexToolDisclosure id={id} revision={revision} content={content || (kind === "reasoning" ? "No reasoning summary provided." : "")} attachments={attachments} className="group rounded-xl bg-secondary/50 text-xs" bodyClassName="max-h-72 overflow-auto border-t border-border/50 px-3 py-2 text-xs">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-muted-foreground marker:hidden hover:text-foreground [&::-webkit-details-marker]:hidden">
             <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" />
             <Wrench className="size-3 shrink-0" />
@@ -288,73 +313,93 @@ function AssistantMessage() {
     <MessagePrimitive.Root id={`codex-message-${id}`} className="chat-message-enter codex-message-column py-3">
       <div className="min-w-0">
         <CodexMessageText />
-        <CodexAsyncQuestions />
+        {hasQuestions && <CodexAsyncQuestions />}
       </div>
     </MessagePrimitive.Root>
   );
 }
 
-function timelineText(content: string) {
-  return content
+const timelineTextCache = new WeakMap<CodexChatMessage, string>();
+function timelineText(message: CodexChatMessage) {
+  const cached = timelineTextCache.get(message);
+  if (cached !== undefined) return cached;
+  const text = message.content
     .replace(/```[\s\S]*?```/g, " Code snippet ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " Attachment ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[*_`>#~-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  timelineTextCache.set(message, text);
+  return text;
 }
 
 type TimelineEntry = { id: string; title: string; preview: string; markerWidth: number };
 
-function conversationTurns(messages: CodexChatMessage[]): TimelineEntry[] {
-  const turns: TimelineEntry[] = [];
-  for (const message of messages) {
-    const text = timelineText(message.content);
-    if (message.role === "user") {
-      turns.push({ id: message.id, title: text || "Message", preview: "", markerWidth: 8 + Math.min(18, Math.round(text.length / 12)) });
-      continue;
-    }
-    const turn = turns.at(-1);
-    if (!turn || !text || message.phase === "commentary" || message.kind === "tool" || message.kind === "reasoning" || message.kind === "system") continue;
-    turn.preview = `${turn.preview} ${text}`.trim();
-  }
-  return turns;
+function useStableIds(ids: string[]) {
+  const previous = useRef(ids);
+  if (previous.current.length !== ids.length || ids.some((id, index) => id !== previous.current[index])) previous.current = ids;
+  return previous.current;
 }
 
-function ChatTimeline({ messages }: { messages: CodexChatMessage[] }) {
-  const entries = useMemo(() => conversationTurns(messages), [messages]);
+function ChatTimeline({ entries }: { entries: TimelineEntry[] }) {
   const navigationRef = useRef<HTMLElement>(null);
   const [activeId, setActiveId] = useState(entries.at(-1)?.id);
+  // Streaming changes a marker's preview. Only changes in marker membership or
+  // order require attaching listeners and measuring the rows again.
+  const markerOrder = useStableIds(entries.map((entry) => entry.id));
+  const update = useEffectEvent((viewport: HTMLElement) => {
+    const bounds = viewport.getBoundingClientRect();
+    const focusLine = bounds.top + Math.min(bounds.height * .34, 240);
+    let low = 0;
+    let high = entries.length - 1;
+    let closest = entries[0];
+    let distance = Infinity;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      const entry = entries[middle];
+      const element = document.getElementById(`codex-message-${entry.id}`);
+      if (!element) return;
+      const offset = element.getBoundingClientRect().top - focusLine;
+      if (Math.abs(offset) < distance || (Math.abs(offset) === distance && offset <= 0)) {
+        closest = entry;
+        distance = Math.abs(offset);
+      }
+      if (offset < 0) low = middle + 1;
+      else high = middle - 1;
+    }
+    if (closest) setActiveId(closest.id);
+  });
 
   useEffect(() => {
-    const root = navigationRef.current?.closest(".codex-thread-root");
-    const viewport = root?.querySelector<HTMLElement>(".codex-thread-viewport");
-    if (!viewport || entries.length === 0) return;
-    const update = () => {
-      const bounds = viewport.getBoundingClientRect();
-      const focusLine = bounds.top + Math.min(bounds.height * .34, 240);
-      let closest = entries[0];
-      let distance = Number.POSITIVE_INFINITY;
-      for (const entry of entries) {
-        const element = document.getElementById(`codex-message-${entry.id}`);
-        if (!element) continue;
-        const nextDistance = Math.abs(element.getBoundingClientRect().top - focusLine);
-        if (nextDistance < distance) { closest = entry; distance = nextDistance; }
-      }
-      setActiveId(closest.id);
+    const viewport = navigationRef.current?.closest(".codex-thread-root")?.querySelector<HTMLElement>(".codex-thread-viewport");
+    if (!viewport) return;
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; update(viewport); });
     };
-    update();
-    viewport.addEventListener("scroll", update, { passive: true });
-    return () => viewport.removeEventListener("scroll", update);
-  }, [entries]);
+    schedule();
+    viewport.addEventListener("scroll", schedule, { passive: true });
+    const resize = new ResizeObserver(schedule);
+    resize.observe(viewport);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener("scroll", schedule);
+      resize.disconnect();
+    };
+  }, [markerOrder]);
 
   if (entries.length < 2) return null;
   return <nav ref={navigationRef} className="chat-timeline" aria-label="Conversation timeline">
-    <div className="chat-timeline-track">{entries.map((entry) => <button
-      key={entry.id}
+    <div className="chat-timeline-track">{entries.map((entry) => <TimelineMarker key={entry.id} entry={entry} active={activeId === entry.id} />)}</div>
+  </nav>;
+}
+
+const TimelineMarker = memo(function TimelineMarker({ entry, active }: { entry: TimelineEntry; active: boolean }) {
+  return <button
       type="button"
       className="chat-timeline-marker"
-      data-active={activeId === entry.id ? "true" : undefined}
+      data-active={active ? "true" : undefined}
       style={{ "--timeline-marker-width": `${entry.markerWidth}px` } as CSSProperties}
       aria-label={`Jump to: ${entry.title}`}
       onClick={() => document.getElementById(`codex-message-${entry.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
@@ -364,9 +409,8 @@ function ChatTimeline({ messages }: { messages: CodexChatMessage[] }) {
         <strong>{entry.title}</strong>
         {entry.preview && <small>{entry.preview}</small>}
       </span>
-    </button>)}</div>
-  </nav>;
-}
+    </button>;
+});
 
 function toolLabel(content: string) {
   const firstLine = content.split("\n").find((line) => line.trim()) ?? "Tool call";
@@ -374,7 +418,10 @@ function toolLabel(content: string) {
   return label.length > 96 ? `${label.slice(0, 93)}...` : label;
 }
 
+const activityItemCache = new WeakMap<CodexDisplayMessage, CodexActivityItem>();
 function activityItem(message: CodexDisplayMessage): CodexActivityItem {
+  const cached = activityItemCache.get(message);
+  if (cached) return cached;
   const type = message.phase === "commentary" || message.kind === "message"
     ? "commentary"
     : message.kind === "reasoning"
@@ -383,24 +430,43 @@ function activityItem(message: CodexDisplayMessage): CodexActivityItem {
         ? "system"
         : "tool";
   const label = type === "reasoning" ? "Thought through the approach" : toolLabel(message.content);
-  return { id: message.id, content: message.content, kind: message.kind, attachments: message.attachments, detailRevision: message.detailRevision, type, label };
+  const content = type === "reasoning" && !message.content ? "No reasoning summary provided." : message.content;
+  const item: CodexActivityItem = { id: message.id, content, kind: message.kind, attachments: message.attachments, detailRevision: message.detailRevision, type, label };
+  activityItemCache.set(message, item);
+  return item;
 }
 
-function activityDuration(messages: CodexDisplayMessage[], finalMessages: CodexDisplayMessage[]) {
-  const activityTimes = messages.map((message) => Date.parse(message.createdAt ?? "")).filter(Number.isFinite);
-  const allTimes = [...messages, ...finalMessages].map((message) => Date.parse(message.createdAt ?? "")).filter(Number.isFinite);
-  if (activityTimes.length === 0 || allTimes.length === 0) return undefined;
-  const start = Math.min(...activityTimes);
-  const end = Math.max(...allTimes);
-  if (end <= start) return undefined;
-  return Math.max(1, Math.round((end - start) / 1000));
-}
+const activityCache = new WeakMap<CodexDisplayMessage, {
+  source: CodexDisplayMessage[]; running: boolean; endedAt?: string; row: CodexDisplayMessage;
+}>();
 
-function activityStartedAt(messages: CodexDisplayMessage[]) {
-  return messages
-    .map((message) => message.createdAt)
-    .filter((createdAt): createdAt is string => Boolean(createdAt))
-    .sort((left, right) => Date.parse(left) - Date.parse(right))[0];
+function activityMessage(source: CodexDisplayMessage[], running: boolean, endedAt?: string): CodexDisplayMessage {
+  const first = source[0];
+  const cached = activityCache.get(first);
+  if (cached && cached.running === running && cached.endedAt === endedAt && cached.source.length === source.length &&
+      source.every((message, index) => message === cached.source[index])) return cached.row;
+
+  let start = Infinity;
+  let end = -Infinity;
+  for (const message of source) {
+    const time = Date.parse(message.createdAt ?? "");
+    if (Number.isFinite(time)) {
+      start = Math.min(start, time);
+      end = Math.max(end, time);
+    }
+  }
+  const finalTime = Date.parse(endedAt ?? "");
+  if (Number.isFinite(finalTime)) end = Math.max(end, finalTime);
+  const row: CodexDisplayMessage = {
+    id: `activity-${first.id}`, role: "assistant", kind: "reasoning", content: "", createdAt: first.createdAt,
+    activity: {
+      items: source.map(activityItem), running,
+      startedAt: Number.isFinite(start) ? new Date(start).toISOString() : undefined,
+      durationSeconds: end > start ? Math.max(1, Math.round((end - start) / 1000)) : undefined,
+    },
+  };
+  activityCache.set(first, { source, running, endedAt, row });
+  return row;
 }
 
 function summarizeChanges(messages: CodexDisplayMessage[]): CodexChangesSummary | undefined {
@@ -427,14 +493,6 @@ function summarizeChanges(messages: CodexDisplayMessage[]): CodexChangesSummary 
   };
 }
 
-function currentRunChanges(messages: CodexDisplayMessage[]) {
-  let lastUser = -1;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === "user") { lastUser = index; break; }
-  }
-  return summarizeChanges(messages.slice(lastUser + 1));
-}
-
 function compactAssistantSegment(segment: CodexDisplayMessage[], running: boolean): CodexDisplayMessage[] {
   if (segment.length === 0) return segment;
   const explicitFinal = new Set(segment
@@ -454,53 +512,78 @@ function compactAssistantSegment(segment: CodexDisplayMessage[], running: boolea
     }
   }
 
-  const activityMessages = segment.filter((message) => {
-    if (explicitFinal.has(message.id)) return false;
-    return message.phase === "commentary" || ["tool", "reasoning", "system"].includes(message.kind) || (hasActivity && message.kind === "message");
-  });
-  if (activityMessages.length === 0) return segment;
-  const finalMessages = segment.filter((message) => !activityMessages.includes(message));
-  const changesSummary = summarizeChanges(segment);
-  const activity: CodexDisplayMessage = {
-    id: `activity-${activityMessages[0].id}`,
-    role: "assistant",
-    kind: "reasoning",
-    content: "",
-    createdAt: activityMessages[0]?.createdAt,
-    activity: {
-      items: activityMessages.map(activityItem),
-      running,
-      startedAt: activityStartedAt(activityMessages),
-      durationSeconds: activityDuration(activityMessages, finalMessages),
-    },
+  if (!hasActivity) return segment;
+  const display: CodexDisplayMessage[] = [];
+  let activity: CodexDisplayMessage[] = [];
+  const flushActivity = (following?: CodexDisplayMessage) => {
+    if (!activity.length) return;
+    display.push(activityMessage(activity, running && !following, following?.createdAt));
+    activity = [];
   };
-  const changes: CodexDisplayMessage[] = !running && changesSummary ? [{
-    id: `changes-${activityMessages[0].id}`,
-    role: "assistant",
-    kind: "system",
-    content: "",
-    changesSummary,
-  }] : [];
-  return [activity, ...finalMessages, ...changes];
-}
-
-function compactCodexMessages(messages: CodexDisplayMessage[], isRunning: boolean): CodexDisplayMessage[] {
-  const compacted: CodexDisplayMessage[] = [];
-  let assistants: CodexDisplayMessage[] = [];
-  const flush = (running: boolean) => {
-    compacted.push(...compactAssistantSegment(assistants, running));
-    assistants = [];
-  };
-  for (const message of messages) {
-    if (message.role === "user") {
-      flush(false);
-      compacted.push(message);
+  for (const message of segment) {
+    if (explicitFinal.has(message.id)) {
+      flushActivity(message);
+      display.push(message);
     } else {
-      assistants.push(message);
+      activity.push(message);
     }
   }
-  flush(isRunning);
-  return compacted;
+  flushActivity();
+  const changesSummary = !running && summarizeChanges(segment);
+  if (changesSummary) display.push({
+    id: `changes-${segment[0].id}`, role: "assistant", kind: "system", content: "", changesSummary,
+  });
+  return display;
+}
+
+type DisplayTurn = {
+  source: CodexDisplayMessage[];
+  running: boolean;
+  messages: ThreadMessageLike[];
+  marker?: TimelineEntry;
+  changes?: CodexChangesSummary;
+};
+
+const turnCache = new WeakMap<CodexDisplayMessage, DisplayTurn>();
+
+function projectTurn(messages: CodexDisplayMessage[], start: number, end: number, running: boolean): DisplayTurn {
+  const first = messages[start];
+  const cached = turnCache.get(first);
+  if (cached && cached.running === running && cached.source.length === end - start &&
+      cached.source.every((message, index) => message === messages[start + index])) return cached;
+
+  const source = messages.slice(start, end);
+  const user = first.role === "user" ? first : undefined;
+  const replies = user ? source.slice(1) : source;
+  const rows = compactAssistantSegment(replies, running).map(toAssistantMessage);
+  let marker: TimelineEntry | undefined;
+  if (user) {
+    rows.unshift(toAssistantMessage(user));
+    const title = timelineText(user);
+    const preview = replies.filter((message) => message.phase !== "commentary" &&
+      message.kind !== "tool" && message.kind !== "reasoning" && message.kind !== "system")
+      .map(timelineText).filter(Boolean).join(" ");
+    marker = { id: user.id, title: title || "Message", preview, markerWidth: 8 + Math.min(18, Math.round(title.length / 12)) };
+  }
+  const turn = { source, running, messages: rows, marker, changes: running ? summarizeChanges(replies) : undefined };
+  turnCache.set(first, turn);
+  return turn;
+}
+
+function projectConversation(messages: CodexDisplayMessage[], isRunning: boolean) {
+  const rows: ThreadMessageLike[] = [];
+  const markers: TimelineEntry[] = [];
+  let changes: CodexChangesSummary | undefined;
+  for (let start = 0; start < messages.length;) {
+    let end = start + 1;
+    while (end < messages.length && messages[end].role !== "user") end++;
+    const turn = projectTurn(messages, start, end, isRunning && end === messages.length);
+    for (const row of turn.messages) rows.push(row);
+    if (turn.marker) markers.push(turn.marker);
+    changes = turn.changes;
+    start = end;
+  }
+  return { rows, markers, changes };
 }
 
 const assistantMessageCache = new WeakMap<CodexDisplayMessage, ThreadMessageLike>();
@@ -527,6 +610,9 @@ function createClientMessageId() {
 }
 
 function CodexDraftSync({ runtime, sessionKey }: { runtime: AssistantRuntime; sessionKey: string }) {
+  const host = useHostServices();
+  const pinWorkspaceValue = host?.workspace.pinWorkspaceValue ?? defaultPinWorkspaceValue;
+  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
   useEffect(() => {
     const composer = runtime.thread.composer;
     const key = `${sessionKey}:draft`;
@@ -539,52 +625,83 @@ function CodexDraftSync({ runtime, sessionKey }: { runtime: AssistantRuntime; se
   return null;
 }
 
-function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; onThreadChange?: (threadId: string) => void }) {
+const TranscriptContext = createContext<CodexChatThread | undefined>(undefined);
+const RunChangesContext = createContext<CodexChangesSummary | undefined>(undefined);
+
+function CurrentRunChanges() {
+  const summary = useContext(RunChangesContext);
+  return summary ? <RunChangesToast summary={summary} /> : null;
+}
+
+function ChatComposer({ hasAttachments, canSend, onPaste, tray, children }: {
+  hasAttachments: boolean;
+  canSend: boolean;
+  onPaste(event: ClipboardEvent<HTMLTextAreaElement>): void;
+  tray: ReactNode;
+  children: ReactNode;
+}) {
+  const aui = useAui();
+  const sendAttachments = () => {
+    if (canSend) aui.thread.append({ role: "user", content: [] });
+  };
+  return (
+    <ComposerPrimitive.Root className="codex-message-composer rounded-[24px] border border-border/40 bg-secondary px-3 py-2 focus-within:border-ring" onSubmit={(event) => {
+      if (hasAttachments && aui.composer.getState().isEmpty) { event.preventDefault(); sendAttachments(); }
+    }}>
+      {tray}
+      <ComposerPrimitive.Input className="block max-h-40 min-h-14 w-full resize-none bg-transparent px-1 py-1.5 text-sm leading-5 outline-none placeholder:text-muted-foreground" placeholder="Message Codex..." aria-label="Message Codex" onPaste={onPaste} onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && hasAttachments && aui.composer.getState().isEmpty) { event.preventDefault(); sendAttachments(); }
+      }} autoFocus />
+      {children}
+    </ComposerPrimitive.Root>
+  );
+}
+
+const messageComponents = { UserMessage, AssistantMessage };
+function TranscriptMessages() {
+  const ids = unstable_useThreadMessageIds();
+  return useMemo(() => ids.map((id, index) => <ThreadPrimitive.MessageByIndex key={id} index={index} components={messageComponents} />), [ids]);
+}
+
+const CodexTranscript = memo(function CodexTranscript({ chat, runtimeDefaults, onThreadChange }: {
+  chat: CodexChatThread["chat"];
+  runtimeDefaults: CodexChatThread["runtimeDefaults"];
+  onThreadChange?: (threadId: string) => void;
+}) {
+  const host = useHostServices();
+  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const useWorkspaceStore = host?.workspace.useWorkspaceStore ?? defaultUseWorkspaceStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const api = useBoostedApiClient();
   const queryClient = useQueryClient();
-  const transcriptRoot = useRef<HTMLDivElement>(null);
-  const history = useOlderHistory({ queryKey: ["codex-chat", thread.chat.id], page: thread,
-    load: (cursor) => api.codexHistory(thread.chat.id, cursor),
-    scroller: () => transcriptRoot.current?.querySelector<HTMLElement>(".codex-thread-viewport") ?? null,
-  });
   const selectCodexChat = useAppStore((state) => state.selectCodexChat);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const messages = thread.messages;
-  const isRunning = ["running", "waiting"].includes(chatActivity(thread.chat.status));
-  const sessionKey = `codex:${thread.chat.id}`;
-  const setIsRunning = useCallback((running: boolean) => setCachedChatStatus(queryClient, thread.chat.id, running ? "active" : "idle"), [queryClient, thread.chat.id]);
+  const isRunning = ["running", "waiting"].includes(chatActivity(chat.status));
+  const sessionKey = `codex:${chat.id}`;
+  const setIsRunning = useCallback((running: boolean) => setCachedChatStatus(queryClient, chat.id, running ? "active" : "idle"), [queryClient, chat.id]);
   const [error, setError] = useWorkspaceState<string | undefined>(`${sessionKey}:error`, undefined);
   const [outbox, setOutbox] = useWorkspaceState<CodexOutboxMessage[]>(`${sessionKey}:outbox`, []);
-  const [model, setModel] = useWorkspaceState(`${sessionKey}:model`, () => thread.runtimeDefaults?.model ?? localStorage.getItem(machinePreferenceKey("boosted.codex.model")) ?? thread.chat.model ?? "");
-  const [reasoningEffort, setReasoningEffort] = useWorkspaceState(`${sessionKey}:reasoningEffort`, () => thread.runtimeDefaults?.reasoningEffort ?? localStorage.getItem(machinePreferenceKey("boosted.codex.effort")) ?? "");
-  const [collaborationMode, setCollaborationMode] = useWorkspaceState<CodexCollaborationMode>(`${sessionKey}:collaborationMode`, () => thread.runtimeDefaults?.collaborationMode === "plan" ? "plan" : "default");
+  const [model, setModel] = useWorkspaceState(`${sessionKey}:model`, () => runtimeDefaults?.model ?? localStorage.getItem(machinePreferenceKey("boosted.codex.model")) ?? chat.model ?? "");
+  const [reasoningEffort, setReasoningEffort] = useWorkspaceState(`${sessionKey}:reasoningEffort`, () => runtimeDefaults?.reasoningEffort ?? localStorage.getItem(machinePreferenceKey("boosted.codex.effort")) ?? "");
+  const [collaborationMode, setCollaborationMode] = useWorkspaceState<CodexCollaborationMode>(`${sessionKey}:collaborationMode`, () => runtimeDefaults?.collaborationMode === "plan" ? "plan" : "default");
   const [accessMode, setAccessMode] = useWorkspaceState<CodexAccessOption["id"]>(`${sessionKey}:accessMode`, () => {
-    const stored = thread.runtimeDefaults?.accessMode ?? localStorage.getItem(machinePreferenceKey("boosted.codex.access"));
+    const stored = runtimeDefaults?.accessMode ?? localStorage.getItem(machinePreferenceKey("boosted.codex.access"));
     return stored === "workspaceWrite" || stored === "readOnly" ? stored : "fullAccess";
   });
   const [attachments, setAttachments] = useWorkspaceState<CodexAttachment[]>(`${sessionKey}:attachments`, []);
   const [isUploading, setIsUploading] = useState(false);
   const sendingIdsRef = useRef(new Set<string>());
-  const codexOptions = useQuery({ queryKey: ["codex-options", thread.chat.id], queryFn: () => api.threadCodexOptions(thread.chat.id), staleTime: 60_000 });
-  const approvals = useQuery({ queryKey: ["codex-approvals", thread.chat.id], queryFn: () => api.codexApprovals(thread.chat.id), refetchInterval: isRunning ? 2000 : false });
+  const codexOptions = useQuery({ queryKey: ["codex-options", chat.id], queryFn: () => api.threadCodexOptions(chat.id), staleTime: 60_000 });
+  const approvals = useQuery({ queryKey: ["codex-approvals", chat.id], queryFn: () => api.codexApprovals(chat.id), refetchInterval: isRunning ? 2000 : false });
   const selectedModel = codexOptions.data?.models.find((entry) => entry.model === model || entry.id === model);
   const selectedAccess = codexOptions.data?.accessModes.find((entry) => entry.id === accessMode);
   const supportsImages = selectedModel?.inputModalities.includes("image") ?? false;
 
-  const displayMessages = useMemo(() => messagesWithOutbox(messages, outbox), [messages, outbox]);
-  const runChanges = useMemo(() => isRunning ? currentRunChanges(displayMessages) : undefined, [displayMessages, isRunning]);
-
-  useEffect(() => {
-    const confirmed = new Set(messages.map((message) => message.id));
-    if (!outbox.some((message) => confirmed.has(message.id))) return;
-    const timer = window.setTimeout(() => setOutbox((current) => current.filter((message) => !confirmed.has(message.id))), 1200);
-    return () => window.clearTimeout(timer);
-  }, [messages, outbox, setOutbox]);
-
   useEffect(() => {
     if (!codexOptions.data) return;
     const nextModel = codexOptions.data.models.find((entry) => entry.model === model || entry.id === model)
-      ?? codexOptions.data.models.find((entry) => entry.model === thread.chat.model)
+      ?? codexOptions.data.models.find((entry) => entry.model === chat.model)
       ?? codexOptions.data.models.find((entry) => entry.model === codexOptions.data?.defaultModel)
       ?? codexOptions.data.models[0];
     if (nextModel && nextModel.model !== model) {
@@ -600,7 +717,7 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
       setAccessMode(codexOptions.data.defaultAccessMode);
       localStorage.setItem(machinePreferenceKey("boosted.codex.access"), codexOptions.data.defaultAccessMode);
     }
-  }, [accessMode, codexOptions.data, model, reasoningEffort, thread.chat.model]);
+  }, [accessMode, codexOptions.data, model, reasoningEffort, chat.model]);
 
   const dispatchMessage = useCallback(async (pending: CodexOutboxMessage) => {
     if (sendingIdsRef.current.has(pending.id)) return;
@@ -612,10 +729,10 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
     try {
       // The outbox already owns the visible message, so stale snapshots can be
       // cancelled without delaying or erasing the local send.
-      await queryClient.cancelQueries({ queryKey: ["codex-chat", thread.chat.id], exact: true });
+      await queryClient.cancelQueries({ queryKey: ["codex-chat", chat.id], exact: true });
       if (useWorkspaceStore.getState().generation !== generation) return;
       const request = pending.request;
-      const started = await api.sendCodexMessage(thread.chat.id, request.text, pending.id, {
+      const started = await api.sendCodexMessage(chat.id, request.text, pending.id, {
         model: request.model,
         reasoningEffort: request.reasoningEffort,
         accessMode: request.accessMode,
@@ -625,20 +742,20 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
       });
       if (useWorkspaceStore.getState().generation !== generation) return;
       setOutbox((current) => current.map((message) => message.id === pending.id ? { ...message, localDelivery: "sent", sendError: undefined } : message));
-      if (started.threadId !== thread.chat.id) {
+      if (started.threadId !== chat.id) {
         const workspace = useWorkspaceStore.getState();
         workspace.write<CodexOutboxMessage[]>(`codex:${started.threadId}:outbox`, (current) => current.some((message) => message.id === pending.id) ? current : [...current, { ...pending, localDelivery: "sent" }], [], generation);
         setIsRunning(false);
         void queryClient.invalidateQueries({ queryKey: ["codex-chats"] });
         if (onThreadChange) {
           onThreadChange(started.threadId);
-        } else if (useAppStore.getState().selectedCodexChatId === thread.chat.id) {
+        } else if (useAppStore.getState().selectedCodexChatId === chat.id) {
           selectCodexChat(started.threadId);
-          window.dispatchEvent(new CustomEvent("boosted:open-codex-chat", {
+          dispatch(new CustomEvent("boosted:open-codex-chat", {
             detail: {
               threadId: started.threadId,
-              title: thread.chat.title,
-              replaceThreadId: thread.chat.id,
+              title: chat.title,
+              replaceThreadId: chat.id,
             },
           }));
         }
@@ -649,7 +766,7 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
       setOutbox((current) => current.map((message) => message.id === pending.id ? { ...message, localDelivery: "failed", sendError } : message));
       setIsRunning(false);
     } finally { sendingIdsRef.current.delete(pending.id); }
-  }, [api, onThreadChange, queryClient, selectCodexChat, setError, setIsRunning, setOutbox, thread.chat.id, thread.chat.title]);
+  }, [api, onThreadChange, queryClient, selectCodexChat, setError, setIsRunning, setOutbox, chat.id, chat.title]);
 
   const retryMessage = useCallback((id: string) => {
     const pending = outbox.find((message) => message.id === id);
@@ -675,7 +792,7 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
         reasoningEffort,
         accessMode,
         collaborationMode,
-        approvalPolicy: accessMode === thread.runtimeDefaults?.accessMode ? thread.runtimeDefaults?.approvalPolicy : "never",
+        approvalPolicy: accessMode === runtimeDefaults?.accessMode ? runtimeDefaults?.approvalPolicy : "never",
         attachmentIds: attachments.map((attachment) => attachment.id),
       },
     };
@@ -684,7 +801,7 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
     setOutbox((current) => [...current, pending]);
     setAttachments([]);
     void dispatchMessage(pending);
-  }, [accessMode, attachments, collaborationMode, dispatchMessage, model, reasoningEffort, setAttachments, setOutbox, thread.runtimeDefaults?.accessMode, thread.runtimeDefaults?.approvalPolicy]);
+  }, [accessMode, attachments, collaborationMode, dispatchMessage, model, reasoningEffort, setAttachments, setOutbox, runtimeDefaults?.accessMode, runtimeDefaults?.approvalPolicy]);
 
   const uploadFiles = useCallback(async (incoming: File[]) => {
     const availableSlots = Math.max(0, 4 - attachments.length);
@@ -764,77 +881,48 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
 
   const cancelTurn = useCallback(async () => {
     try {
-      await api.stopCodexTurn(thread.chat.id);
+      await api.stopCodexTurn(chat.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to stop Codex.");
       throw cause;
     }
-  }, [thread.chat.id]);
+  }, [chat.id]);
 
-  const assistantMessages = useMemo(() => compactCodexMessages(displayMessages, isRunning).map(toAssistantMessage), [displayMessages, isRunning]);
-  const answeredQuestions = useMemo(() => new Set(messages.filter((message) => message.role === "user").flatMap((message) =>
-    parseCodexMessage(message.content).flatMap((part) => part.type === "question-reply" ? part.replies.flatMap((reply) => reply.questionItemId ? [reply.questionItemId] : []) : []),
-  )), [messages]);
   const replyToQuestions = useCallback(async (messageId: string, questions: NonNullable<CodexChatMessage["questions"]>, answers: Record<string, { answers: string[] }>) => {
     const generation = useWorkspaceStore.getState().generation;
-    const started = await api.sendCodexMessage(thread.chat.id, codexQuestionReply(messageId, questions, answers), createClientMessageId(), { model, reasoningEffort, accessMode, collaborationMode, approvalPolicy: accessMode === thread.runtimeDefaults?.accessMode ? thread.runtimeDefaults?.approvalPolicy : "never" });
+    const started = await api.sendCodexMessage(chat.id, codexQuestionReply(messageId, questions, answers), createClientMessageId(), { model, reasoningEffort, accessMode, collaborationMode, approvalPolicy: accessMode === runtimeDefaults?.accessMode ? runtimeDefaults?.approvalPolicy : "never" });
     if (useWorkspaceStore.getState().generation !== generation) return;
     setIsRunning(true);
-    if (started.threadId !== thread.chat.id) {
+    if (started.threadId !== chat.id) {
       setIsRunning(false);
       if (onThreadChange) {
         onThreadChange(started.threadId);
-      } else if (useAppStore.getState().selectedCodexChatId === thread.chat.id) {
+      } else if (useAppStore.getState().selectedCodexChatId === chat.id) {
         selectCodexChat(started.threadId);
-        window.dispatchEvent(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: started.threadId, title: thread.chat.title, replaceThreadId: thread.chat.id } }));
+        dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: started.threadId, title: chat.title, replaceThreadId: chat.id } }));
       }
     }
     void queryClient.invalidateQueries({ queryKey: ["codex-chat", started.threadId] });
     void queryClient.invalidateQueries({ queryKey: ["codex-chats"] });
-  }, [api, accessMode, collaborationMode, model, onThreadChange, queryClient, reasoningEffort, selectCodexChat, setIsRunning, thread.chat.id, thread.chat.title, thread.runtimeDefaults?.accessMode, thread.runtimeDefaults?.approvalPolicy]);
-  const runtime = useExternalStoreRuntime({
-    messages: assistantMessages,
-    convertMessage: passthroughMessage,
-    isRunning,
-    onNew: sendMessage,
-    onCancel: cancelTurn,
-  });
-
-  const sendAttachmentMessage = () => {
-    if (!isRunning && !isUploading && model && reasoningEffort && attachments.length > 0) {
-      runtime.thread.append({ role: "user", content: [] });
-    }
-  };
-
-  return (
-    <div ref={transcriptRoot} className="flex min-h-0 flex-1 flex-col">
-    <CodexDetailScope.Provider value={thread.chat.id}>
-    <WorkspaceFileProvider scope={{ kind: "codex", id: thread.chat.id }}>
-      <AssistantRuntimeProvider runtime={runtime}>
-        <CodexDraftSync runtime={runtime} sessionKey={sessionKey} />
-        <CodexRetryContext.Provider value={retryMessage}>
-        <CodexAsyncQuestionProvider value={{ requestScope: `${api.profileId}:${thread.chat.id}`, answered: answeredQuestions, reply: replyToQuestions }}>
-        <CodexThreadLayout timeline={<ChatTimeline messages={displayMessages} />} footer={<>
+  }, [api, accessMode, collaborationMode, model, onThreadChange, queryClient, reasoningEffort, selectCodexChat, setIsRunning, chat.id, chat.title, runtimeDefaults?.accessMode, runtimeDefaults?.approvalPolicy]);
+  return <CodexRetryContext.Provider value={retryMessage}>
+    <LiveTranscript isRunning={isRunning} sessionKey={sessionKey} sendMessage={sendMessage} cancelTurn={cancelTurn} replyToQuestions={replyToQuestions}
+      footer={<>
             <ThreadPrimitive.ScrollToBottom asChild behavior="smooth"><Button className="absolute -top-9 right-0 z-20 shrink-0 rounded-full shadow-lg disabled:hidden" variant="secondary" size="icon-sm" aria-label="Scroll to bottom" title="Scroll to bottom"><ArrowDown /></Button></ThreadPrimitive.ScrollToBottom>
             <div className="codex-message-column">
               <div className="codex-composer-requests">
-              {runChanges && <RunChangesToast summary={runChanges} />}
+              <CurrentRunChanges />
               {approvals.data?.map((approval) => approval.method === "item/tool/requestUserInput"
-                ? <div key={approval.id} className="mb-2"><CodexQuestionForm requestId={`${api.profileId}:${thread.chat.id}:approval:${approval.id}`} questions={approval.params.questions ?? []} onSubmit={async (answers) => { await api.answerCodexQuestions(thread.chat.id, approval.id, answers); void approvals.refetch(); }} /></div>
+                ? <div key={approval.id} className="mb-2"><CodexQuestionForm requestId={`${api.profileId}:${chat.id}:approval:${approval.id}`} questions={approval.params.questions ?? []} onSubmit={async (answers) => { await api.answerCodexQuestions(chat.id, approval.id, answers); void approvals.refetch(); }} /></div>
                 : <div className="mb-2 rounded-md border border-border bg-secondary px-3 py-2 text-xs" key={approval.id}>
                 <p className="font-medium">{approval.method.includes("commandExecution") ? "Command approval requested" : "File change approval requested"}</p>
                 <pre className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px]">{String(approval.params.command ?? approval.params.reason ?? "Codex needs permission to continue.")}</pre>
-                <div className="flex justify-end gap-2">{(["decline", "accept"] as const).map((decision) => <Button key={decision} size="sm" variant={decision === "accept" ? "default" : "outline"} onClick={async () => { try { await api.answerCodexApproval(thread.chat.id, approval.id, decision); await approvals.refetch(); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not answer approval."); } }}>{decision === "accept" ? "Approve" : "Decline"}</Button>)}</div>
+                <div className="flex justify-end gap-2">{(["decline", "accept"] as const).map((decision) => <Button key={decision} size="sm" variant={decision === "accept" ? "default" : "outline"} onClick={async () => { try { await api.answerCodexApproval(chat.id, approval.id, decision); await approvals.refetch(); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not answer approval."); } }}>{decision === "accept" ? "Approve" : "Decline"}</Button>)}</div>
               </div>)}
               {error && <div className="mb-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">{error}</div>}
               </div>
-              <ComposerPrimitive.Root className="codex-message-composer rounded-[24px] border border-border/40 bg-secondary px-3 py-2 focus-within:border-ring" onSubmit={(event) => {
-                if (attachments.length > 0 && runtime.thread.composer.getState().isEmpty) { event.preventDefault(); sendAttachmentMessage(); }
-              }}>
-                {attachments.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{attachments.map((attachment) => <span key={attachment.id} className="relative inline-block"><WorkspaceAttachment attachment={{ name: attachment.name, mimeType: attachment.mimeType, uploadId: attachment.id }} compact deferImages={false} /><button type="button" className="absolute right-1 top-1 rounded-full bg-background p-0.5 text-muted-foreground hover:text-foreground" aria-label={`Remove ${attachment.name}`} onClick={() => removeAttachment(attachment)}><X className="size-3" /></button></span>)}</div>}
-                <ComposerPrimitive.Input className="block max-h-40 min-h-14 w-full resize-none bg-transparent px-1 py-1.5 text-sm leading-5 outline-none placeholder:text-muted-foreground" placeholder="Message Codex..." aria-label="Message Codex" onPaste={pasteImages} onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && attachments.length > 0 && runtime.thread.composer.getState().isEmpty) { event.preventDefault(); sendAttachmentMessage(); }
-                }} autoFocus />
+              <ChatComposer hasAttachments={attachments.length > 0} canSend={Boolean(!isRunning && !isUploading && model && reasoningEffort)} onPaste={pasteImages}
+                tray={attachments.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">{attachments.map((attachment) => <span key={attachment.id} className="relative inline-block"><WorkspaceAttachment attachment={{ name: attachment.name, mimeType: attachment.mimeType, uploadId: attachment.id }} compact deferImages={false} /><button type="button" className="absolute right-1 top-1 rounded-full bg-background p-0.5 text-muted-foreground hover:text-foreground" aria-label={`Remove ${attachment.name}`} onClick={() => removeAttachment(attachment)}><X className="size-3" /></button></span>)}</div>}>
                 <div className="codex-composer-controls mt-1 text-xs text-muted-foreground">
                   <input ref={fileInputRef} className="hidden" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={uploadImages} />
                   <Button type="button" variant="ghost" size="icon-sm" className="size-7 rounded-full" title={supportsImages ? "Attach images" : "Selected model does not support images"} disabled={!supportsImages || attachments.length >= 4 || isRunning || isUploading} onClick={() => fileInputRef.current?.click()}>{isUploading ? <LoaderCircle className="animate-spin" /> : <Plus />}</Button>
@@ -851,19 +939,86 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
                     <DropdownMenuTrigger asChild><button type="button" className="new-task-option codex-access-option ml-auto" aria-label="Codex access"><span>{selectedAccess?.label ?? "Full access"}</span><ChevronDown /></button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end" side="top" className="w-72 max-w-[calc(100vw-1rem)]"><DropdownMenuLabel>Codex access</DropdownMenuLabel><DropdownMenuRadioGroup value={accessMode} onValueChange={selectAccess}>{codexOptions.data?.accessModes.map((entry) => <DropdownMenuRadioItem key={entry.id} value={entry.id}><span><span className="block font-medium text-foreground">{entry.label}</span><span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground">{entry.description}</span></span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent>
                   </DropdownMenu>
-                  <AuiIf condition={(state) => !state.thread.isRunning}><CodexSendButton disabled={!model || !reasoningEffort || isUploading} hasAttachments={attachments.length > 0} onSendAttachments={sendAttachmentMessage} /></AuiIf>
+                  <AuiIf condition={(state) => !state.thread.isRunning}><CodexSendButton disabled={!model || !reasoningEffort || isUploading} hasAttachments={attachments.length > 0} /></AuiIf>
                   <AuiIf condition={(state) => state.thread.isRunning}><Button asChild variant="ghost" className="size-8 rounded-full" size="icon-sm" title="Stop Codex"><ComposerPrimitive.Cancel><Square className="size-3 fill-current" /></ComposerPrimitive.Cancel></Button></AuiIf>
                 </div>
-              </ComposerPrimitive.Root>
+              </ChatComposer>
             </div>
-          </>}>
-          {history.hasOlder && <button type="button" className="codex-message-column mb-3 text-xs text-muted-foreground underline" disabled={history.loading} onClick={() => void history.loadOlder()}>{history.loading ? "Loading earlier messages…" : "Load earlier messages"}</button>}
+          </>}
+    />
+  </CodexRetryContext.Provider>;
+});
+
+function LiveTranscript({ isRunning, sessionKey, sendMessage, cancelTurn, replyToQuestions, footer }: {
+  isRunning: boolean;
+  sessionKey: string;
+  sendMessage(message: AppendMessage): Promise<void>;
+  cancelTurn(): Promise<void>;
+  replyToQuestions(messageId: string, questions: NonNullable<CodexChatMessage["questions"]>, answers: Record<string, { answers: string[] }>): Promise<void>;
+  footer: ReactNode;
+}) {
+  const thread = useContext(TranscriptContext)!;
+  const api = useBoostedApiClient();
+  const messages = thread.messages;
+  const [outbox, setOutbox] = useWorkspaceState<CodexOutboxMessage[]>(`${sessionKey}:outbox`, []);
+  const transcriptRoot = useRef<HTMLDivElement>(null);
+  const history = useOlderHistory({ queryKey: ["codex-chat", thread.chat.id], page: thread,
+    load: (cursor) => api.codexHistory(thread.chat.id, cursor),
+    scroller: () => transcriptRoot.current?.querySelector<HTMLElement>(".codex-thread-viewport") ?? null,
+  });
+
+  const displayMessages = useMemo(() => messagesWithOutbox(messages, outbox), [messages, outbox]);
+  const { rows: assistantMessages, markers, changes } = useMemo(() => projectConversation(displayMessages, isRunning), [displayMessages, isRunning]);
+  const confirmedIds = useStableIds(useMemo(() => {
+    if (!outbox.length) return [];
+    const ids = new Set(messages.map((message) => message.id));
+    return outbox.filter((message) => ids.has(message.id)).map((message) => message.id);
+  }, [messages, outbox]));
+  useEffect(() => {
+    if (!confirmedIds.length) return;
+    const confirmed = new Set(confirmedIds);
+    const timer = window.setTimeout(() => setOutbox((current) => current.filter((message) => !confirmed.has(message.id))), 1200);
+    return () => window.clearTimeout(timer);
+  }, [confirmedIds, setOutbox]);
+
+  const answerIds = useStableIds(useMemo(() => {
+    const answered: string[] = [];
+    for (const message of messages) {
+      if (message.role !== "user") continue;
+      let ids = replyIdsCache.get(message);
+      if (!ids) {
+        ids = message.content.includes("<send_user_message_question_reply") ? parseCodexMessage(message.content)
+          .flatMap((part) => part.type === "question-reply" ? part.replies.flatMap((reply) => reply.questionItemId ? [reply.questionItemId] : []) : []) : [];
+        replyIdsCache.set(message, ids);
+      }
+      for (const id of ids) answered.push(id);
+    }
+    return answered;
+  }, [messages]));
+  const answeredQuestions = useMemo(() => new Set(answerIds), [answerIds]);
+  const questionContext = useMemo(() => ({ requestScope: `${api.profileId}:${thread.chat.id}`, answered: answeredQuestions, reply: replyToQuestions }), [api.profileId, thread.chat.id, answeredQuestions, replyToQuestions]);
+  const runtime = useExternalStoreRuntime({
+    messages: assistantMessages,
+    convertMessage: passthroughMessage,
+    isRunning,
+    onNew: sendMessage,
+    onCancel: cancelTurn,
+  });
+
+  return (
+    <div ref={transcriptRoot} className="flex min-h-0 flex-1 flex-col">
+    <CodexDetailScope.Provider value={thread.chat.id}>
+    <WorkspaceFileProvider scope={{ kind: "codex", id: thread.chat.id }}>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <CodexDraftSync runtime={runtime} sessionKey={sessionKey} />
+        <CodexAsyncQuestionProvider value={questionContext}>
+        <CodexThreadLayout timeline={<ChatTimeline entries={markers} />} footer={<RunChangesContext.Provider value={changes}>{footer}</RunChangesContext.Provider>}>
+          {history.loading && <HistoryLoadingSkeleton />}
           {history.error && <p role="alert" className="codex-message-column text-xs text-destructive">{history.error} <button type="button" onClick={() => void history.loadOlder()}>Retry earlier messages</button></p>}
           <ThreadPrimitive.Empty><div className="empty-state min-h-48 flex-1"><MessageSquareText className="size-8" /><p>Send a message to continue this Codex chat.</p></div></ThreadPrimitive.Empty>
-          <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+          <TranscriptMessages />
         </CodexThreadLayout>
         </CodexAsyncQuestionProvider>
-        </CodexRetryContext.Provider>
       </AssistantRuntimeProvider>
     </WorkspaceFileProvider>
     </CodexDetailScope.Provider>
@@ -874,17 +1029,12 @@ function CodexTranscript({ thread, onThreadChange }: { thread: CodexChatThread; 
 export function CodexChatPanel({ threadId, onThreadChange }: { threadId: string; onThreadChange?: (threadId: string) => void }) {
   const api = useBoostedApiClient();
   const queryClient = useQueryClient();
-  const thread = useQuery({ ...conversationQueryOptions, queryKey: ["codex-chat", threadId], queryFn: async ({ signal }) => {
-    const next = await api.codexChat(threadId, signal);
-    const current = queryClient.getQueryData<CodexChatThread>(["codex-chat", threadId]);
-    const refreshed = await reconcileTail(current, next, (cursor) => api.codexHistory(threadId, cursor, signal));
-    return retainConcurrentHistory(current, queryClient.getQueryData<CodexChatThread>(["codex-chat", threadId]), refreshed);
-  } });
+  const thread = useQuery(codexThreadQuery(api, queryClient, threadId));
   return (
     <div className="panel-root">
       {thread.isLoading && <div className="grid min-h-0 flex-1 place-items-center"><LoaderCircle className="size-5 animate-spin text-muted-foreground" /></div>}
       {thread.error && <div className="grid min-h-0 flex-1 place-items-center p-8 text-center text-xs text-destructive">{thread.error.message}<button type="button" onClick={() => void thread.refetch()}>Retry conversation</button></div>}
-      {thread.data && <CodexTranscript key={threadId} thread={thread.data} onThreadChange={onThreadChange} />}
+      {thread.data && <TranscriptContext.Provider value={thread.data}><CodexTranscript key={threadId} chat={thread.data.chat} runtimeDefaults={thread.data.runtimeDefaults} onThreadChange={onThreadChange} /></TranscriptContext.Provider>}
     </div>
   );
 }

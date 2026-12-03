@@ -1,10 +1,11 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleAlert, FolderPlus, LoaderCircle, MessageSquarePlus, Pin, Plus, Search, Trash2, Ellipsis, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { useWorkspaceState } from "@/lib/workspace-state";
 import { chatActivity } from "@/lib/codex-chat-status";
 import { useBoostedApiClient } from "@/lib/api-context";
@@ -45,6 +46,10 @@ export function ChatList({ agents, activeAgentId, activeGroupId, activeChatId, o
   onOpenProject(): void;
   onClose(): void;
 }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const client = useBoostedApiClient();
   const receipts = useUnreadStore((state) => state.profiles[client.profileId]);
   function unreadMarker(kind: ConversationKind, id: string) {
@@ -92,7 +97,7 @@ export function ChatList({ agents, activeAgentId, activeGroupId, activeChatId, o
   function openChat(entry: ProjectChat) {
     useAppStore.getState().selectCodexChat(entry.chat.id);
     useAppStore.getState().syncCodexChatProject(entry.chat.id, entry.project);
-    window.dispatchEvent(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: entry.chat.id, title: entry.chat.title } }));
+    dispatch(new CustomEvent("boosted:open-codex-chat", { detail: { threadId: entry.chat.id, title: entry.chat.title } }));
     onClose();
   }
 
@@ -135,7 +140,7 @@ export function ChatList({ agents, activeAgentId, activeGroupId, activeChatId, o
           {rooms.data?.filter((room) => !needle || room.name.toLowerCase().includes(needle)).map((room) => {
             const members = room.memberIds.map((id) => agentsById.get(id) ?? { id, profile: { name: id, avatar: undefined } });
             const memberNames = members.map((member) => member.profile.name).join(", ");
-            return <div key={room.id} className="chat-group-row"><button aria-label={room.name} className={cn("chat-list-row", activeGroupId === room.id && "is-selected")} aria-current={activeGroupId === room.id ? "true" : undefined} onClick={() => { useAppStore.getState().selectGroup(room.id); window.dispatchEvent(new CustomEvent("boosted:open-group", { detail: room.id })); onClose(); }}>
+            return <div key={room.id} className="chat-group-row"><button aria-label={room.name} className={cn("chat-list-row", activeGroupId === room.id && "is-selected")} aria-current={activeGroupId === room.id ? "true" : undefined} onClick={() => { useAppStore.getState().selectGroup(room.id); dispatch(new CustomEvent("boosted:open-group", { detail: room.id })); onClose(); }}>
               <GroupAvatar group={room} className="size-6 rounded-md" /><span>{room.name}</span>
               {unreadMarker("group", room.id)}
               {room.stopped && <CircleAlert aria-label="Stopped" className="chat-status" />}
@@ -176,6 +181,6 @@ export function ChatList({ agents, activeAgentId, activeGroupId, activeChatId, o
       </section>
     </div>
     {deletingGroup && <DeleteGroupDialog group={deletingGroup} open onOpenChange={(open) => { if (!open) setDeletingGroup(undefined); }} />}
-    <GroupDialog open={creatingGroup} onOpenChange={setCreatingGroup} onCreated={(room) => { useAppStore.getState().selectGroup(room.id); window.dispatchEvent(new CustomEvent("boosted:open-group", { detail: room.id })); onClose(); }} />
+    <GroupDialog open={creatingGroup} onOpenChange={setCreatingGroup} onCreated={(room) => { useAppStore.getState().selectGroup(room.id); dispatch(new CustomEvent("boosted:open-group", { detail: room.id })); onClose(); }} />
   </section>;
 }

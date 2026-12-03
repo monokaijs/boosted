@@ -1,9 +1,10 @@
+import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bot, ChevronDown, LogOut, MessagesSquare, Ellipsis, Files, GitBranch, Plus, Settings2, X } from "lucide-react";
 import { openProvidersEvent } from "@/features/agents/events";
 import { AgentAvatar } from "@/features/agents/components/session/agent-avatar";
-import { apiClient } from "@/features/agents/lib/api-client";
+import { apiClient as defaultApiClient } from "@/features/agents/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -21,15 +22,16 @@ import { GitPanel } from "@/components/panels/git-panel";
 import { NewChatPanel, TaskPanel } from "@/components/panels/chat-panel";
 import { BoardsPanel, TasksPanel } from "@/components/panels/taskboard-panel";
 import { EditorPanel } from "@/components/panels/editor-panel";
-import { api, setToken } from "@/lib/api";
+import { api as defaultApi, setToken } from "@/lib/api";
 import { useBoostedApiClient } from "@/lib/api-context";
-import { useLiveEvents } from "@/hooks/use-live-events";
+
 import { useNotificationNavigation } from "@/hooks/use-notification-navigation";
 import { useConversationReadState } from "@/hooks/use-conversation-read-state";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
-import { machinePreferenceKey, useAppStore } from "@/lib/store";
+import { machinePreferenceKey as defaultMachinePreferenceKey, useAppStore as defaultUseAppStore } from "@/lib/store";
 import { chatProject } from "@/lib/chat-project";
-import { conversationQueryOptions } from "@/lib/query-client";
+import { codexThreadQuery } from "@/lib/codex-chat-state";
+import type { CodexChatThread } from "@/lib/types";
 import { destinations, navigate, navigateSettings, backToSettings, settingsSectionFromHash, pageFromHash, type AppPage } from "@/lib/navigation";
 import { formatUpdateProgress, useAppUpdateState } from "@/lib/updater";
 import { isTauriRuntime } from "@/lib/runtime";
@@ -46,13 +48,15 @@ type ContentView = "chat" | "task" | "editor" | "agents" | "group";
 type ToolView = typeof tools[number]["id"];
 
 const taskListWidthKey = "boosted.tasks.listWidth";
-function savedTaskListWidth() {
+function savedTaskListWidth(machinePreferenceKey: typeof defaultMachinePreferenceKey) {
   const width = Number(localStorage.getItem(machinePreferenceKey(taskListWidthKey)));
   return Number.isFinite(width) && width >= 24 && width <= 60 ? width : 38;
 }
 
 function TaskWorkspace({ taskId, detailOpen, onClose }: { taskId?: string; detailOpen: boolean; onClose(): void }) {
-  const [listWidth, setListWidth] = useState(savedTaskListWidth);
+  const host = useHostServices();
+  const machinePreferenceKey = host?.machinePreferenceKey ?? defaultMachinePreferenceKey;
+  const [listWidth, setListWidth] = useState(() => savedTaskListWidth(machinePreferenceKey));
   const listWidthRef = useRef(listWidth);
   const layout = useRef<HTMLDivElement>(null);
   const stopResizeRef = useRef<() => void>(() => undefined);
@@ -115,10 +119,18 @@ function TaskWorkspace({ taskId, detailOpen, onClose }: { taskId?: string; detai
   </div>;
 }
 
+function selectThreadLocation({ chat }: CodexChatThread) {
+  return { cwd: chat.cwd, projectId: chat.projectId, taskId: chat.taskId };
+}
+
 export function AppShell() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const apiClient = host?.apiClient ?? defaultApiClient;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const queryClient = useQueryClient();
   const { profileId } = useBoostedApiClient();
-  useLiveEvents();
+
   useNotificationNavigation();
   const appUpdate = useAppUpdateState();
   const hasNativeBranding = isTauriRuntime() && /Windows/i.test(navigator.userAgent);
@@ -144,13 +156,16 @@ export function AppShell() {
   const taskId = useAppStore((state) => state.selectedTaskId);
   const setMobileChatsOpen = useAppStore((state) => state.setTaskDrawerOpen);
   const user = useAppStore((state) => state.user);
-  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects, refetchOnWindowFocus: "always" });
   const agents = useQuery({ queryKey: ["agents"], queryFn: apiClient.assistant.list, refetchInterval: 5000 });
   const chats = useQuery({ queryKey: ["codex-chats", "all"], queryFn: () => api.codexChats(""), enabled: isMobile && page === "home" && view === "chat" && Boolean(chatId) });
-  const activeThread = useQuery({ ...conversationQueryOptions, queryKey: ["codex-chat", chatId], queryFn: ({ signal }) => api.codexChat(chatId!, signal), enabled: Boolean(chatId) && view === "chat" });
+  const activeThread = useQuery({ ...codexThreadQuery(api, queryClient, chatId ?? ""), select: selectThreadLocation, enabled: Boolean(chatId) && view === "chat" });
   const selectedAgent = agents.data?.find((agent) => agent.id === selectedAgentId) ?? agents.data?.[0];
+  const activeChatProject = activeThread.data && projects.data
+    ? chatProject(projects.data, activeThread.data.cwd, activeThread.data.projectId)
+    : undefined;
   const project = chatId && view === "chat" && page === "home"
-    ? (activeThread.data ? chatProject(projects.data ?? [], activeThread.data.chat.cwd, activeThread.data.chat.projectId) : undefined)
+    ? (activeChatProject?.repositoryAvailable === false ? undefined : activeChatProject)
     : projects.data?.find((entry) => entry.id === projectId);
   const current = destinations.find((entry) => entry.id === page)!;
   const toolsOpen = page === "home" && Boolean(toolView);
@@ -250,13 +265,15 @@ export function AppShell() {
 
   useEffect(() => {
     if (!projects.data || chatId) return;
-    if (!projectId || !projects.data.some((entry) => entry.id === projectId)) useAppStore.getState().selectProject(projects.data[0]);
-  }, [chatId, projectId, projects.data]);
+    const { selectedProjectId, selectProject } = useAppStore.getState();
+    const availableProjects = projects.data.filter((entry) => entry.repositoryAvailable !== false);
+    if (!availableProjects.some((entry) => entry.id === selectedProjectId)) selectProject(availableProjects[0]);
+  }, [chatId, projects.data]);
 
   useEffect(() => {
     if (!chatId || !activeThread.data || !projects.data) return;
-    useAppStore.getState().syncCodexChatProject(chatId, chatProject(projects.data, activeThread.data.chat.cwd, activeThread.data.chat.projectId));
-  }, [chatId, activeThread.data, projects.data]);
+    useAppStore.getState().syncCodexChatProject(chatId, activeChatProject);
+  }, [chatId, activeThread.data, projects.data, activeChatProject]);
 
   useEffect(() => {
     const hashChange = () => {
@@ -364,7 +381,7 @@ export function AppShell() {
         </DropdownMenu> : <span className="main-page-label">{mobileChatDetail ? (chats.data?.find((chat) => chat.id === chatId)?.title ?? "New chat") : current.label}</span>}
         {page === "home" && view !== "group" && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Project tools"><Ellipsis /></Button></DropdownMenuTrigger><DropdownMenuContent align="start"><DropdownMenuLabel>Project tools</DropdownMenuLabel>{tools.map(({ id, label, icon: Icon }) => <DropdownMenuItem key={id} onClick={() => { setToolView(id); }}><Icon />{label}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         <div className="main-header-actions">
-          {view === "chat" && activeThread.data?.chat.taskId && (page === "home" || (page === "projects" && projectView === "chat")) && <Button variant="ghost" size="sm" onClick={() => returnToTask.mutate(activeThread.data!.chat.taskId!)} disabled={returnToTask.isPending}><ArrowLeft />Back to task</Button>}
+          {view === "chat" && activeThread.data?.taskId && (page === "home" || (page === "projects" && projectView === "chat")) && <Button variant="ghost" size="sm" onClick={() => returnToTask.mutate(activeThread.data!.taskId!)} disabled={returnToTask.isPending}><ArrowLeft />Back to task</Button>}
         {project && !(page === "home" && (view === "agents" || view === "group")) && <><DropdownMenu><DropdownMenuTrigger asChild><button className="project-context"><ProjectAvatar project={project} /><span>{project.name}</span><ChevronDown /></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Project</DropdownMenuLabel>{projects.data?.map((entry) => <DropdownMenuItem key={entry.id} onClick={() => { useAppStore.getState().selectProject(entry); setView("chat"); if (page === "projects") { setProjectPanel("chats"); setProjectView("tasks"); } }}><ProjectAvatar project={entry} />{entry.name}</DropdownMenuItem>)}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => setProjectDialogOpen(true)}><Plus />Open project</DropdownMenuItem></DropdownMenuContent></DropdownMenu><Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Project settings" onClick={() => setProjectSettingsOpen(true)}><Settings2 /></Button></TooltipTrigger><TooltipContent>Project settings</TooltipContent></Tooltip></>}
         </div>
       </header>

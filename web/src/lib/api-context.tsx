@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import type { BoostedApiClient } from "@/lib/api";
 
-const ApiClientContext = createContext<BoostedApiClient | undefined>(undefined);
+export const ApiClientContext = createContext<BoostedApiClient | undefined>(undefined);
 
 export function ApiClientProvider({ client, children }: { client: BoostedApiClient; children: ReactNode }) {
   const disposal = useRef<{ client: BoostedApiClient; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);

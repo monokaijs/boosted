@@ -35,6 +35,7 @@ export function AttachmentPreview({ name, mimeType, src, sourceKey, load, compac
   const id = useId();
   const [open, setOpen] = useState(false);
   const [split, setSplit] = useState(false);
+  const [wasVisible, setWasVisible] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const release = layout?.release;
@@ -59,8 +60,19 @@ export function AttachmentPreview({ name, mimeType, src, sourceKey, load, compac
   const type = file?.blob.type || mimeType || "";
   const image = type.startsWith("image/") || (!type && /\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(name));
   const inlineImage = Boolean(mimeType?.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(name));
-  const shouldLoad = (!deferImages && inlineImage) || open;
-  const displaySource = url || (!load && (!deferImages || open) ? source : undefined);
+  const waitForVisibility = deferImages && inlineImage && !wasVisible && typeof IntersectionObserver !== "undefined";
+  const shouldLoad = (inlineImage && !waitForVisibility) || open;
+  const displaySource = url || (!load && shouldLoad ? source : undefined);
+
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (!waitForVisibility || !trigger) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setWasVisible(true);
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [waitForVisibility]);
 
   useEffect(() => {
     setFile(undefined);

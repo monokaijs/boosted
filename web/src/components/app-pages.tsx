@@ -1,3 +1,4 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, CalendarClock, FolderOpen, FolderPlus, GitBranch, LoaderCircle, Search } from "lucide-react";
@@ -5,11 +6,14 @@ import { Button } from "@/components/ui/button";
 import { ProjectAvatar } from "@/components/project-avatar";
 import { ProjectIconEditor } from "@/components/project-icon-editor";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 export function ProjectsPage({ onOpenProject, onSelect }: { onOpenProject(): void; onSelect(): void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const [search, setSearch] = useState("");
   const [editingIconId, setEditingIconId] = useState<string>();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
@@ -44,5 +48,7 @@ export function ProjectsPage({ onOpenProject, onSelect }: { onOpenProject(): voi
 }
 
 export function ScheduledPage() {
-  return <div className="full-page-scroll"><div className="page-content"><header className="page-heading"><div><h1>Scheduled</h1><p>A place for work that runs on your schedule.</p></div></header><div className="page-empty scheduled-empty"><span className="page-empty-icon"><CalendarClock /></span><h2>Scheduled work is coming</h2><p>Scheduling isn’t available on this server yet.<br />You can create and run work from Projects.</p><Button variant="secondary" onClick={() => window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "tasks" }))}>View project tasks</Button></div></div></div>;
+  const host = useHostServices();
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
+  return <div className="full-page-scroll"><div className="page-content"><header className="page-heading"><div><h1>Scheduled</h1><p>A place for work that runs on your schedule.</p></div></header><div className="page-empty scheduled-empty"><span className="page-empty-icon"><CalendarClock /></span><h2>Scheduled work is coming</h2><p>Scheduling isn’t available on this server yet.<br />You can create and run work from Projects.</p><Button variant="secondary" onClick={() => dispatch(new CustomEvent("boosted:open-panel", { detail: "tasks" }))}>View project tasks</Button></div></div></div>;
 }

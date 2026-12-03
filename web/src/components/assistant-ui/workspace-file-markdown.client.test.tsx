@@ -24,7 +24,7 @@ it.each([false, true])("fetches preview files with the conversation machine's UR
   // A global machine selection must not redirect this mounted conversation's files.
   useMachineStore.setState({ profiles: [{ id: "other", name: "Other", baseUrl: "http://localhost:4782", createdAt: "now" }], activeId: "other", tokens: { other: "other-token" } });
   const client = createBoostedApiClient({ profile: { id: "remote", baseUrl: "https://remote.example" }, getToken: () => "remote-token" });
-  const fetchMock = vi.fn(async () => new Response(new Blob(["pdf"], { type: "application/pdf" }), { headers: { "Content-Type": "application/pdf" } }));
+  const fetchMock = vi.fn(async () => new Response("pdf", { headers: { "Content-Type": "application/pdf" } }));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:remote-preview"), revokeObjectURL: vi.fn() }));
   render(<ApiClientProvider client={client}><WorkspaceFileProvider scope={{ kind: "codex", id: "remote-chat" }}>

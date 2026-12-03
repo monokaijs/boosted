@@ -165,6 +165,7 @@ export interface Project {
   name: string;
   icon?: string | null;
   repoPath: string;
+  repositoryAvailable?: boolean;
   defaultBranch: string;
   createdAt: string;
 }
@@ -381,6 +382,7 @@ export type EventKind =
   | "command"
   | "command_output"
   | "file_change"
+  | "provider_item"
   | "plan_updated"
   | "status_changed"
   | "system"

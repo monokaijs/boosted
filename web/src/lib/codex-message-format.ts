@@ -3,6 +3,7 @@ export type CodexMessagePart =
   | { type: "question-reply"; replies: { question: string; answer: string; questionItemId?: string }[] }
   | { type: "plan"; text: string }
   | { type: "notice"; text: string }
+  | { type: "browser-complete"; title: string }
   | { type: "review"; title: string; body: string; file?: string; start?: number; end?: number; priority?: number }
   | { type: "artifact"; label: string; path: string }
   | { type: "context"; label: string; text: string };
@@ -15,6 +16,23 @@ const contextLabels: Record<string, string> = {
   external_codex_apps_open_page: "Open page context",
   "in-app-browser-context": "Browser context",
   skill: "Skill instructions",
+  ide_opened_file: "Opened file",
+  ide_selection: "Editor selection",
+  pasted_content: "Pasted content",
+  "system-reminder": "System reminder",
+  "task-notification": "Task notification",
+  "persisted-output": "Saved tool output",
+  tool_use_error: "Tool error",
+  "local-command-stdout": "Command output",
+  "local-command-stderr": "Command error",
+  skills_instructions: "Skill instructions",
+  permissions: "Permissions",
+  collaboration_mode: "Collaboration mode",
+  multi_agent_role: "Agent role",
+  multi_agent_mode: "Agent mode",
+  model_instructions: "Model instructions",
+  "app-context": "App context",
+  tools: "Available tools",
 };
 
 function isProtocolTag(tag: string) {
@@ -65,6 +83,9 @@ function directivePart(name: string, body: string): CodexMessagePart {
       end: typeof attributes.end === "number" ? attributes.end : undefined,
       priority: typeof attributes.priority === "number" ? attributes.priority : undefined,
     };
+  }
+  if (name === "browser-complete" && cursor === body.length && Object.keys(attributes).length === 1 && typeof attributes.title === "string") {
+    return { type: "browser-complete", title: attributes.title };
   }
   return { type: "context", label: name.replace(/-/g, " "), text: body };
 }

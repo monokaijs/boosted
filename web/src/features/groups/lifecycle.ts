@@ -1,3 +1,4 @@
+import type { HostServices } from "@/lib/host-context";
 import type { QueryClient } from '@tanstack/react-query';
 import { machinePreferenceKey, useAppStore } from '@/lib/store';
 import type { GroupSummary } from './types';
@@ -13,7 +14,7 @@ export function groupLifetime(client: QueryClient, id: string) {
   if (!token) { token = { deleted: false }; entries.set(id, new WeakRef(token)); }
   return token;
 }
-export function forgetGroup(client: QueryClient, id: string, machineId?: string) {
+export function forgetGroup(client: QueryClient, id: string, machineId?: string, host?: HostServices) {
   const entries = lifetimes.get(client);
   const token = entries?.get(id)?.deref();
   if (token) token.deleted = true;
@@ -32,9 +33,9 @@ export function forgetGroup(client: QueryClient, id: string, machineId?: string)
   void client.cancelQueries({ queryKey: ['groups'], exact: true });
   client.setQueryData<GroupSummary[]>(['groups'], (groups) => groups?.filter((group) => group.id !== id));
   void client.invalidateQueries({ queryKey: ['groups'], exact: true });
-  const state = useAppStore.getState();
+  const state = (host?.useAppStore ?? useAppStore).getState();
   if (state.activeMachineId === machineId && state.selectedGroupId === id) {
     state.selectGroup(undefined);
-    window.dispatchEvent(new CustomEvent('boosted:group-deleted', { detail: id }));
+    (host?.dispatch ?? ((event) => window.dispatchEvent(event)))(new CustomEvent('boosted:group-deleted', { detail: id }));
   }
 }

@@ -37,6 +37,27 @@ impl ProviderManager {
             ..Self::new(home)
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_with_python(root: &Path, source: &str) -> Self {
+        let script = root.join("fake-app-server.py");
+        std::fs::write(&script, source).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let script = {
+            let wrapper = root.join("fake-app-server.cmd");
+            std::fs::write(
+                &wrapper,
+                "@echo off\r\npython -u \"%~dp0fake-app-server.py\"\r\n",
+            )
+            .unwrap();
+            wrapper
+        };
+        Self::test_with_program(root.join("accounts"), script)
+    }
     pub async fn chat_lock(&self, id: &str) -> Arc<Mutex<()>> {
         self.chat_locks
             .lock()
@@ -53,11 +74,10 @@ impl ProviderManager {
             .or_default()
             .clone()
     }
-    pub(crate) async fn agent_client(&self, db: &Database, id: &str) -> AppResult<CodexClient> {
-        let account = document(db, "accounts", id).await?;
-        let home = account_home(self, &account)?;
+    pub(crate) async fn agent_client(&self, account: &Value) -> AppResult<CodexClient> {
+        let home = account_home(self, account)?;
         if account["providerId"] == "claude" {
-            return CodexClient::for_claude_account(&home, read_claude_api_key(&home).await?).await;
+            return CodexClient::for_claude_agent(&home, read_claude_api_key(&home).await?).await;
         }
         #[cfg(test)]
         if let Some(program) = &self.test_program {
@@ -244,7 +264,7 @@ pub(crate) fn text(value: &Value, field: &str, limit: usize) -> AppResult<String
 pub(crate) async fn list_providers(State(state): State<AppState>) -> Json<Value> {
     Json(json!([
         {"id":"codex","label":"OpenAI Codex","icon":"codex", "capabilities":["auth","chat","history","limits","models","accountSwitchHooks","localRuntime","threadLifecycle","fork","config"],"composerFeatures":["accessMode","imageAttachment"],"defaultSettings":{"accountsHome":state.providers.home,"sharedChatHome":"~/.codex"},"settingsFields":[],"accountFields":[{"key":"codexHome","label":"Codex home","type":"path"},{"key":"personality","label":"Personality","type":"string"}],"runtimeFields":[{"key":"model","label":"Model","type":"string"},{"key":"reasoningEffort","label":"Reasoning","type":"string"},{"key":"permissionMode","label":"Access","type":"string"},{"key":"serviceTier","label":"Speed","type":"string"}],"authModes":[{"mode":"device","label":"Device login"}]},
-        {"id":"claude","label":"Anthropic Claude","icon":"claude", "capabilities":["auth","chat","history","models","accountSwitchHooks","localRuntime","threadLifecycle","fork","config"],"composerFeatures":["accessMode","imageAttachment","planMode"],"defaultSettings":{"accountsHome":provider_accounts_home(&state.providers, "claude"),"sharedChatHome":"~/.claude"},"settingsFields":[],"accountFields":[{"key":"claudeHome","label":"Claude home","type":"path"}],"runtimeFields":[{"key":"model","label":"Model","type":"string"},{"key":"reasoningEffort","label":"Reasoning","type":"string"},{"key":"permissionMode","label":"Access","type":"string"}],"authModes":[{"mode":"web","label":"Sign in with Claude"},{"mode":"apiKey","label":"API key"}]}
+        {"id":"claude","label":"Anthropic Claude","icon":"claude", "capabilities":["auth","chat","history","limits","models","accountSwitchHooks","localRuntime","threadLifecycle","fork","config"],"composerFeatures":["accessMode","imageAttachment","planMode"],"defaultSettings":{"accountsHome":provider_accounts_home(&state.providers, "claude"),"sharedChatHome":"~/.claude"},"settingsFields":[],"accountFields":[{"key":"claudeHome","label":"Claude home","type":"path"}],"runtimeFields":[{"key":"model","label":"Model","type":"string"},{"key":"reasoningEffort","label":"Reasoning","type":"string"},{"key":"permissionMode","label":"Access","type":"string"}],"authModes":[{"mode":"web","label":"Sign in with Claude"},{"mode":"apiKey","label":"API key"}]}
     ]))
 }
 

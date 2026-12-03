@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Bot, LoaderCircle, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { setToken } from "@/lib/api";
+
 import { useBoostedApiClient } from "@/lib/api-context";
 import type { SetupState, User } from "@/lib/types";
 import { ConnectionsDialog, MachineSwitcher } from "@/components/machine-manager";
@@ -38,7 +38,8 @@ export function AuthScreen({ setup, onAuthenticated }: Props) {
       const session = setup.needsSetup
         ? await api.createAdmin(username, password)
         : await api.login(username, password);
-      await setToken(session.token);
+      if (!useMachineStore.getState().profiles.some((p) => p.id === api.profileId && p.baseUrl === api.baseUrl)) return;
+      await useMachineStore.getState().setToken(api.profileId, session.token);
       onAuthenticated(session.user);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to continue");

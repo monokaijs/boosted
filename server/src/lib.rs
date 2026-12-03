@@ -1713,9 +1713,8 @@ async fn coding_page(
     cursor: Option<String>,
 ) -> AppResult<(Vec<CodexChatMessage>, Option<String>)> {
     let client = providers::client_for_thread(state, id).await?;
-    // No full-history fallback: older providers must upgrade to item pagination.
     let freshness = state.sequence.load(Ordering::Relaxed);
-    let page = client.request("thread/items/list", json!({"threadId":id,"sortDirection":"desc","limit":history::PAGE_SIZE,"cursor":cursor})).await?;
+    let page = history::coding_item_page(&client, id, cursor).await?;
     let entries = page["data"].as_array().ok_or_else(|| {
         AppError::Internal("Provider returned no history page; update your coding CLI".into())
     })?;
@@ -1741,6 +1740,13 @@ async fn coding_ui_message(
     client_id: &str,
     freshness: u64,
 ) -> AppResult<Option<CodexChatMessage>> {
+    let public_reasoning;
+    let item = if item["type"] == "reasoning" {
+        public_reasoning = history::pick(item, &["id", "type", "summary"]);
+        &public_reasoning
+    } else {
+        item
+    };
     let Some(mut message) = codex_live_item_message(item, client_id) else {
         return Ok(None);
     };
@@ -2499,8 +2505,26 @@ async fn browse_folders(
     }))
 }
 
-async fn list_projects(State(state): State<AppState>) -> AppResult<Json<Vec<Project>>> {
-    Ok(Json(state.db.projects().await?))
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedProject {
+    #[serde(flatten)]
+    project: Project,
+    repository_available: bool,
+}
+
+async fn list_projects(State(state): State<AppState>) -> AppResult<Json<Vec<ListedProject>>> {
+    let projects = state.db.projects().await?;
+    Ok(Json(
+        futures_util::future::join_all(projects.into_iter().map(|project| async move {
+            let repository_available = has_git_marker(Path::new(&project.repo_path)).await;
+            ListedProject {
+                project,
+                repository_available,
+            }
+        }))
+        .await,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -4076,14 +4100,36 @@ async fn consume_turn(
                 if let Some(item) = params.get("item") {
                     match item.get("type").and_then(Value::as_str) {
                         Some("agentMessage") => {
-                            last_agent = item
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let _ = state
-                                .event(task_id, "agent_message", None, json!({"text":last_agent}))
-                                .await;
+                            if let Some(message) = codex_item_message(item, None, "task-item") {
+                                if !message.content.is_empty() {
+                                    last_agent = message.content.clone();
+                                }
+                                if message.attachments.is_empty()
+                                    && message
+                                        .questions
+                                        .as_ref()
+                                        .and_then(Value::as_array)
+                                        .is_none_or(Vec::is_empty)
+                                {
+                                    let _ = state
+                                        .event(
+                                            task_id,
+                                            "agent_message",
+                                            None,
+                                            json!({"text":message.content}),
+                                        )
+                                        .await;
+                                } else {
+                                    let _ = state
+                                        .event(
+                                            task_id,
+                                            "provider_item",
+                                            None,
+                                            json!({"label":"Assistant message","message":message}),
+                                        )
+                                        .await;
+                                }
+                            }
                         }
                         Some("reasoning") => {
                             let text = item
@@ -4097,11 +4143,9 @@ async fn consume_turn(
                                         .join("\n")
                                 })
                                 .unwrap_or_default();
-                            if !text.is_empty() {
-                                let _ = state
-                                    .event(task_id, "reasoning", None, json!({"text":text}))
-                                    .await;
-                            }
+                            let _ = state
+                                .event(task_id, "reasoning", None, json!({"text":text}))
+                                .await;
                         }
                         Some("commandExecution") => {
                             let _=state.event(task_id,"command",None,json!({"command":item.get("command"),"output":item.get("aggregatedOutput"),"exitCode":item.get("exitCode")})).await;
@@ -4122,7 +4166,29 @@ async fn consume_turn(
                                 .await;
                             }
                         }
-                        _ => {}
+                        // The task prompt already has its own user_message event.
+                        Some("userMessage") => {}
+                        _ => {
+                            if let Some(message) = codex_item_message(item, None, "task-item") {
+                                let label: String = message
+                                    .content
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("Chat activity")
+                                    .replace("**", "")
+                                    .chars()
+                                    .take(96)
+                                    .collect();
+                                let _ = state
+                                    .event(
+                                        task_id,
+                                        "provider_item",
+                                        None,
+                                        json!({"label":label,"message":message}),
+                                    )
+                                    .await;
+                            }
+                        }
                     }
                 }
             }

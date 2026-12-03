@@ -18,36 +18,45 @@ fn details(value: &Value) -> String {
 }
 
 fn redact_attachment_data(value: &mut Value) {
-    if input_attachment(value).is_some() {
-        if let Some(fields) = value.as_object_mut() {
-            for key in [
-                "data",
-                "file_data",
-                "input_audio",
-                "url",
-                "image_url",
-                "imageUrl",
-                "dataUrl",
-            ] {
-                if let Some(data) = fields.get_mut(key) {
-                    if key == "data"
-                        || key == "input_audio"
-                        || data.as_str().is_some_and(|data| data.starts_with("data:"))
-                    {
-                        *data = json!("[Attachment data]");
-                    }
-                }
-            }
-        }
-    }
     match value {
+        Value::String(url) if url.starts_with("data:") => *url = "[Attachment data]".into(),
         Value::Array(values) => {
             for value in values {
                 redact_attachment_data(value);
             }
         }
         Value::Object(fields) => {
-            for value in fields.values_mut() {
+            let binary = fields
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        "base64"
+                            | "image"
+                            | "audio"
+                            | "file"
+                            | "document"
+                            | "video"
+                            | "redacted_thinking"
+                    )
+                })
+                || fields.contains_key("mimeType")
+                || fields.contains_key("format");
+            for (key, value) in fields {
+                if key == "input_audio" && value["data"].is_string() {
+                    value["data"] = json!("[Attachment data]");
+                }
+                if value.is_string()
+                    && ((key == "data" && binary)
+                        || matches!(
+                            key.as_str(),
+                            "file_data" | "blob" | "encrypted_content" | "signature"
+                        ))
+                {
+                    *value = json!("[Omitted data]");
+                    continue;
+                }
                 redact_attachment_data(value);
             }
         }
@@ -66,11 +75,13 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
             | "audio"
             | "localAudio"
             | "input_audio"
+            | "inputAudio"
             | "file"
             | "input_file"
             | "document"
             | "video"
             | "resource_link"
+            | "resource"
     ) {
         return None;
     }
@@ -78,9 +89,19 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
         .as_str()
         .filter(|path| !path.is_empty())
         .map(str::to_string);
-    let source = ["url", "image_url", "imageUrl", "file_url", "uri", "dataUrl"]
-        .iter()
-        .find_map(|key| input[key].as_str().or_else(|| input[key]["url"].as_str()));
+    let source = [
+        "url",
+        "image_url",
+        "imageUrl",
+        "audio_url",
+        "audioUrl",
+        "file_url",
+        "uri",
+        "dataUrl",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str().or_else(|| input[key]["url"].as_str()))
+    .or_else(|| input["source"]["url"].as_str());
     if path.is_none() {
         path = source
             .and_then(|source| source.strip_prefix("file://"))
@@ -94,6 +115,8 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
     let mut mime_type = input["mimeType"]
         .as_str()
         .or_else(|| input["mime_type"].as_str())
+        .or_else(|| input["source"]["media_type"].as_str())
+        .or_else(|| input["resource"]["mimeType"].as_str())
         .map(str::to_string);
     if url.is_none() {
         if let Some(data) = input.pointer("/input_audio/data").and_then(Value::as_str) {
@@ -108,7 +131,16 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
             };
             url = Some(format!("data:{mime};base64,{data}"));
             mime_type = Some(mime);
-        } else if let (Some(data), Some(mime)) = (input["data"].as_str(), mime_type.as_deref()) {
+        } else if let Some(data) = input["data"]
+            .as_str()
+            .or_else(|| {
+                input["source"]["data"]
+                    .as_str()
+                    .filter(|_| input["source"]["type"] == "base64")
+            })
+            .or_else(|| input["resource"]["blob"].as_str())
+        {
+            let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
             url = Some(format!("data:{mime};base64,{data}"));
         } else if let Some(data) = input["file_data"]
             .as_str()
@@ -134,7 +166,7 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
     if mime_type.is_none() {
         mime_type = match kind {
             "image" | "localImage" | "input_image" | "inputImage" => Some("image/*".to_string()),
-            "audio" | "localAudio" | "input_audio" => Some("audio/*".to_string()),
+            "audio" | "localAudio" | "input_audio" | "inputAudio" => Some("audio/*".to_string()),
             "video" => Some("video/*".to_string()),
             _ => None,
         };
@@ -142,6 +174,7 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
     let name = input["name"]
         .as_str()
         .or_else(|| input["filename"].as_str())
+        .or_else(|| input["title"].as_str())
         .map(str::to_string)
         .or_else(|| {
             path.as_deref().and_then(|path| {
@@ -156,7 +189,7 @@ fn input_attachment(input: &Value) -> Option<CodexMessageAttachment> {
                 "{} attachment",
                 if kind.contains("image") || kind == "localImage" || kind == "inputImage" {
                     "Image"
-                } else if kind.contains("audio") || kind == "localAudio" {
+                } else if matches!(kind, "audio" | "input_audio" | "localAudio" | "inputAudio") {
                     "Audio"
                 } else {
                     "File"
@@ -188,6 +221,10 @@ fn collect_attachments(value: &Value, attachments: &mut Vec<CodexMessageAttachme
 }
 
 fn input_text(content: &[Value]) -> String {
+    block_text(content, false)
+}
+
+fn block_text(content: &[Value], literal: bool) -> String {
     let has_images = content.iter().any(|input| {
         matches!(
             input["type"].as_str(),
@@ -208,18 +245,33 @@ fn input_text(content: &[Value]) -> String {
                 String::new()
             } else {
                 match input.get("type").and_then(Value::as_str) {
-                    Some("text" | "input_text" | "output_text") => {
-                        input["text"].as_str().unwrap_or_default().to_string()
+                    Some("text" | "inputText" | "input_text" | "output_text")
+                        if input["text"].is_string() =>
+                    {
+                        let text = input["text"].as_str().unwrap();
+                        if literal {
+                            code_block(text, "text")
+                        } else {
+                            text.to_owned()
+                        }
+                    }
+                    Some("tool_reference") if input["tool_name"].is_string() => {
+                        format!("Tool reference · {}", input["tool_name"].as_str().unwrap())
+                    }
+                    Some("resource") if input["resource"]["text"].is_string() => {
+                        code_block(input["resource"]["text"].as_str().unwrap(), "text")
                     }
                     Some("image" | "localImage" | "input_image" | "inputImage") => {
-                        "[Image attachment]".into()
+                        attachment_placeholder("Image", input)
                     }
-                    Some("audio" | "localAudio" | "input_audio") => "[Audio attachment]".into(),
+                    Some("audio" | "localAudio" | "input_audio" | "inputAudio") => {
+                        attachment_placeholder("Audio", input)
+                    }
                     Some("encrypted_content") => "[Encrypted tool content]".into(),
                     Some("skill") => format!("${}", input["name"].as_str().unwrap_or("skill")),
                     Some("mention") => format!("@{}", input["name"].as_str().unwrap_or("mention")),
                     _ => format!(
-                        "[{} attachment]\n\n{}",
+                        "[{} block]\n\n{}",
                         input["type"].as_str().unwrap_or("Unknown"),
                         details(input)
                     ),
@@ -229,6 +281,25 @@ fn input_text(content: &[Value]) -> String {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn attachment_placeholder(label: &str, input: &Value) -> String {
+    match input["fileId"]
+        .as_str()
+        .or_else(|| input["file_id"].as_str())
+    {
+        Some(id) => format!("[{label} attachment · {id}]"),
+        None => format!("[{label} attachment]"),
+    }
+}
+
+fn message_content(item: &Value) -> String {
+    match item.get("content") {
+        Some(Value::Array(blocks)) => input_text(blocks),
+        Some(Value::String(text)) => text.clone(),
+        Some(block) if !block.is_null() => input_text(std::slice::from_ref(block)),
+        _ => String::new(),
+    }
 }
 
 fn visible_user_message_text(text: String) -> String {
@@ -294,15 +365,15 @@ fn tool_text(item: &Value) -> Option<(String, String)> {
                         .join("\n\n")
                 })
                 .unwrap_or_default();
-            return (!summary.is_empty()).then(|| {
-                (
-                    "reasoning".into(),
-                    format!(
-                        "> **Reasoning summary**\n> {}",
-                        summary.replace('\n', "\n> ")
-                    ),
+            let body = if summary.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "> **Reasoning summary**\n> {}",
+                    summary.replace('\n', "\n> ")
                 )
-            });
+            };
+            return Some(("reasoning".into(), body));
         }
         "plan" => return Some(("plan".into(), format!("**Plan**\n\n{}", text("text")))),
         "commandExecution" => {
@@ -332,12 +403,20 @@ fn tool_text(item: &Value) -> Option<(String, String)> {
         "functionCallOutput" => {
             let output = match &item["output"] {
                 Value::String(output) => code_block(output, "text"),
-                Value::Array(content) => input_text(content),
+                Value::Array(content) => block_text(content, true),
                 output => details(output),
             };
             return Some((
                 "tool".into(),
-                format!("**Tool output** · {}\n\n{output}", text("name")),
+                format!(
+                    "**{}** · {}\n\n{output}",
+                    if item["status"] == "failed" {
+                        "Tool error"
+                    } else {
+                        "Tool output"
+                    },
+                    text("name")
+                ),
             ));
         }
         "collabAgentToolCall" | "collabToolCall" => {
@@ -348,6 +427,7 @@ fn tool_text(item: &Value) -> Option<(String, String)> {
             format!("Subagent · {} · {}", text("agentPath"), text("kind")),
         ),
         "hookPrompt" => ("tool", "Hook context".to_string()),
+        "claudeNotice" => return Some(("system".into(), text("text").to_owned())),
         "webSearch" => ("tool", format!("Web search · {}", text("query"))),
         "imageView" => ("tool", format!("Viewed image · {}", text("path"))),
         "imageGeneration" => {
@@ -398,8 +478,20 @@ pub(crate) fn codex_item_message(
     created_at: Option<String>,
     fallback_id: &str,
 ) -> Option<CodexChatMessage> {
+    if item["type"] == "agentMessage"
+        && matches!(
+            item.pointer("/moderation/display/mode")
+                .and_then(Value::as_str),
+            Some("hide" | "block")
+        )
+    {
+        let notice = json!({"type":"agentMessage","id":item["id"],"phase":item["phase"],"text":"This response was withheld by the provider."});
+        return codex_item_message(&notice, created_at, fallback_id);
+    }
     let mut attachments = Vec::new();
-    collect_attachments(item, &mut attachments);
+    if item["type"] != "reasoning" {
+        collect_attachments(item, &mut attachments);
+    }
     let changes = file_changes(item);
     match item["type"].as_str()? {
         "imageView" => {
@@ -424,25 +516,53 @@ pub(crate) fn codex_item_message(
         }
         _ => {}
     }
+    // Keep question indexes intact; reply IDs refer to positions in this array.
+    let questions = item["questions"].as_array().filter(|questions| {
+        questions.iter().all(|q| {
+            q["title"].is_string()
+                && (q["options"].is_null()
+                    || q["options"]
+                        .as_array()
+                        .is_some_and(|options| options.iter().all(Value::is_string)))
+        })
+    });
     let normalized = match item["type"].as_str()? {
         "userMessage" => {
-            let content = visible_user_message_text(input_text(
-                item["content"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            ));
+            let content = visible_user_message_text(message_content(item));
             (!content.is_empty() || !attachments.is_empty())
                 .then(|| ("user".into(), "message".into(), content))
         }
         "agentMessage" => {
-            let text = item["text"].as_str().unwrap_or_default();
+            let mut text = item["text"].as_str().unwrap_or_default().to_owned();
+            let content = message_content(item);
+            if !content.is_empty() && content != text {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&content);
+            }
+            if let Some(citations) = item
+                .get("citations")
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                text.push_str(&format!("\n\n**Citations**\n\n{}", details(citations)));
+            }
+            if let Some(citation) = item.get("memoryCitation").filter(|value| !value.is_null()) {
+                text.push_str(&format!(
+                    "\n\n**Memory references**\n\n{}",
+                    details(citation)
+                ));
+            }
+            if !item["questions"].is_null() && questions.is_none() {
+                text.push_str(&format!(
+                    "\n\n**Questions**\n\n{}",
+                    details(&item["questions"])
+                ));
+            }
             (!text.is_empty()
                 || !attachments.is_empty()
-                || item["questions"]
-                    .as_array()
-                    .is_some_and(|questions| !questions.is_empty()))
-            .then(|| ("assistant".into(), "message".into(), text.to_string()))
+                || questions.is_some_and(|q| !q.is_empty()))
+            .then(|| ("assistant".into(), "message".into(), text))
         }
         _ => tool_text(item).map(|(kind, content)| ("assistant".into(), kind, content)),
     };
@@ -459,10 +579,7 @@ pub(crate) fn codex_item_message(
         attachments,
         changes,
         detail_revision: None,
-        questions: item
-            .get("questions")
-            .filter(|questions| questions.is_array())
-            .cloned(),
+        questions: questions.map(|q| Value::Array(q.clone())),
     })
 }
 
@@ -707,14 +824,10 @@ mod tests {
         let message = codex_item_message(&item, None, "fallback").unwrap();
         assert!(message.content.contains("Public summary"));
         assert!(!message.content.contains("private reasoning"));
-        assert!(
-            codex_item_message(
-                &json!({"type":"reasoning","summary":[],"content":["private"]}),
-                None,
-                "fallback"
-            )
-            .is_none()
-        );
+        let private = json!({"type":"reasoning","summary":[],"content":["private",{"type":"image","url":"https://example.org/private.png"}]});
+        let activity = codex_item_message(&private, None, "fallback").unwrap();
+        assert_eq!(activity.kind, "reasoning");
+        assert!(activity.content.is_empty() && activity.attachments.is_empty());
     }
 
     #[test]
@@ -723,6 +836,9 @@ mod tests {
         let message = codex_item_message(&item, None, "fallback").unwrap();
         assert_eq!(message.id, "call-1");
         assert_eq!(message.questions.unwrap()[0]["title"], "Where?");
+        let changed = json!({"type":"agentMessage","questions":[{"title":"Where?", "options":[{"label":"Here"}]}]});
+        let fallback = codex_item_message(&changed, None, "id").unwrap();
+        assert!(fallback.questions.is_none() && fallback.content.contains("Here"));
     }
 
     #[test]
@@ -771,6 +887,49 @@ mod tests {
                 .content
                 .contains("````text\n```\n# untrusted heading\n```\n````")
         );
+    }
+
+    #[test]
+    fn nested_media_and_future_blocks_keep_payloads_out_of_tool_text() {
+        let item = json!({"type":"futureTool","result":{"content":[
+            {"type":"inputAudio","audioUrl":"data:audio/wav;base64,YQ=="},
+            {"type":"input_audio","audio_url":"https://example.org/test.wav"},
+            {"type":"resource","resource":{"uri":"report","mimeType":"application/pdf","blob":"YQ=="}},
+            {"type":"image","image_url":{"url":"data:image/png;base64,YQ=="}},
+            {"type":"encrypted_content","encrypted_content":"PRIVATE"},
+            {"type":"futureBlock","label":"Keep this detail"}
+        ]}});
+        let message = codex_item_message(&item, None, "id").unwrap();
+        assert_eq!(message.attachments.len(), 4);
+        assert_eq!(
+            message.attachments[0].mime_type.as_deref(),
+            Some("audio/wav")
+        );
+        assert_eq!(
+            message.attachments[2].url.as_deref(),
+            Some("data:application/pdf;base64,YQ==")
+        );
+        assert!(message.content.contains("Keep this detail"));
+        assert!(!message.content.contains("YQ==") && !message.content.contains("PRIVATE"));
+        let file = json!({"type":"userMessage","content":[{"type":"image","fileId":"file-1"}]});
+        assert!(
+            codex_item_message(&file, None, "id")
+                .unwrap()
+                .content
+                .contains("file-1")
+        );
+    }
+
+    #[test]
+    fn moderated_history_uses_the_provider_display_mode_for_all_parts() {
+        for mode in ["hide", "block"] {
+            let item = json!({"type":"agentMessage","id":"reply","text":"hidden","moderation":{"display":{"mode":mode}},
+                "content":[{"type":"image","url":"https://example.org/hidden.png"}],"questions":[{"title":"hidden"}]});
+            let row = codex_item_message(&item, None, "id").unwrap();
+            assert_eq!(row.id, "reply");
+            assert!(!row.content.contains("hidden") && !row.content.is_empty());
+            assert!(row.attachments.is_empty() && row.questions.is_none());
+        }
     }
 
     #[test]

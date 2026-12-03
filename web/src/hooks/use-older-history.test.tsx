@@ -34,8 +34,13 @@ it('preserves scroll and concurrent live versions while merging an older page', 
 it('keeps the cursor retryable after a failed page', async () => {
   client = new QueryClient();
   const load = vi.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue({ messages: [m(1),m(2)], olderCursor: null });
-  render(view('a', load)); fireEvent.click(screen.getByText('Earlier'));
-  await screen.findByRole('alert'); fireEvent.click(screen.getByText('Earlier')); await screen.findByText('1');
+  render(view('a', load));
+  const node = screen.getByTestId('scroll');
+  fireEvent.wheel(node, { deltaY: -100 });
+  await screen.findByRole('alert');
+  fireEvent.wheel(node, { deltaY: -100 });
+  expect(load).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Earlier')); await screen.findByText('1');
   expect(load.mock.calls).toEqual([['3'],['3']]);
 });
 it('ignores a late older page after switching chats and allows the new chat to paginate', async () => {

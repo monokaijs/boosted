@@ -1,8 +1,9 @@
+import { useHostServices } from "@/lib/host-context";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsSelect } from "./settings-primitives";
 import { Copy, ExternalLink, LoaderCircle, Plug, Plus } from "lucide-react";
 import { Button } from "./ui/button";
@@ -18,6 +19,9 @@ function collectObjects(value: unknown): Record<string, any>[] {
 }
 
 export function CodexSettings() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const user = useAppStore((state) => state.user);
   const queryClient = useQueryClient();

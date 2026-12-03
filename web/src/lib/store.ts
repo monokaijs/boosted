@@ -40,17 +40,17 @@ type AppStore = ReturnType<typeof readMachineState> & {
   setTaskDrawerOpen: (open: boolean) => void;
 };
 
-export const useAppStore = create<AppStore>((set, get) => ({
-  ...readMachineState(),
-  activeMachineId: undefined,
+export const createAppStore = (machineId?: string, workspace = useWorkspaceStore) => create<AppStore>((set, get) => ({
+  ...readMachineState(machineId),
+  activeMachineId: machineId,
   user: undefined,
   taskDrawerOpen: false,
   activateMachine: (activeMachineId) => {
-    useWorkspaceStore.getState().reset();
+    workspace.getState().reset();
     set({ ...readMachineState(activeMachineId), activeMachineId, user: undefined, taskDrawerOpen: false });
   },
   setUser: (user) => {
-    if (!user) useWorkspaceStore.getState().reset();
+    if (!user) workspace.getState().reset();
     set({ user });
   },
   selectProject: (project) => {
@@ -85,14 +85,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   syncCodexChatProject: (id, project) => {
     const state = get();
-    if (state.selectedCodexChatId !== id || state.selectedProjectId === project?.id) return;
-    setOptional(state.activeMachineId, "boosted.project", project?.id);
-    set({ selectedProjectId: project?.id, openFilePath: undefined, gitDiffTarget: undefined });
+    const selectedProjectId = project?.repositoryAvailable === false ? undefined : project?.id;
+    if (state.selectedCodexChatId !== id || state.selectedProjectId === selectedProjectId) return;
+    setOptional(state.activeMachineId, "boosted.project", selectedProjectId);
+    set({ selectedProjectId, openFilePath: undefined, gitDiffTarget: undefined });
   },
   openFile: (openFilePath) => set({ openFilePath }),
   openGitDiff: (gitDiffTarget) => set({ gitDiffTarget }),
   setTaskDrawerOpen: (taskDrawerOpen) => set({ taskDrawerOpen }),
 }));
+
+export const useAppStore = createAppStore();
 
 export function machinePreferenceKey(value: string, machineId = useAppStore.getState().activeMachineId) {
   return key(machineId, value);

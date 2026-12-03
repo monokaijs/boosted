@@ -72,6 +72,29 @@ fn paths() -> Json<GitPaths> {
 }
 
 #[tokio::test]
+async fn project_list_reports_missing_checkouts_and_detects_when_they_return() {
+    let (root, state) = fixture().await;
+    let original = root.path().join("alpha");
+    let moved = root.path().join("moved");
+    std::fs::rename(&original, &moved).unwrap();
+
+    let Json(projects) = list_projects(State(state.clone())).await.unwrap();
+    let availability = |id: &str| {
+        projects
+            .iter()
+            .find(|entry| entry.project.id == id)
+            .unwrap()
+            .repository_available
+    };
+    assert!(!availability("alpha"));
+    assert!(availability("beta"));
+
+    std::fs::rename(&moved, &original).unwrap();
+    let Json(projects) = list_projects(State(state)).await.unwrap();
+    assert!(projects.iter().all(|entry| entry.repository_available));
+}
+
+#[tokio::test]
 async fn project_git_operations_work_without_tasks_and_stay_in_the_project_repository() {
     let (root, state) = fixture().await;
     let repo = root.path().join("alpha");

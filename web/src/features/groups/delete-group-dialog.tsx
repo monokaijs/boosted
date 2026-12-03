@@ -1,3 +1,4 @@
+import { useHostServices } from "@/lib/host-context";
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, Trash2 } from 'lucide-react';
@@ -10,6 +11,7 @@ import { forgetGroup } from './lifecycle';
 export function DeleteGroupDialog({ group, open, onOpenChange }: {
   group: { id: string; name: string }; open: boolean; onOpenChange(open: boolean): void;
 }) {
+  const host = useHostServices();
   const client = useBoostedApiClient();
   const groups = useMemo(() => createGroupsApi(client), [client]);
   const queries = useQueryClient();
@@ -20,7 +22,7 @@ export function DeleteGroupDialog({ group, open, onOpenChange }: {
     setPending(true); setError(undefined);
     try {
       await groups.remove(group.id);
-      forgetGroup(queries, group.id, client.profileId);
+      forgetGroup(queries, group.id, client.profileId, host);
       onOpenChange(false);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to delete this group.'); }
     finally { setPending(false); }

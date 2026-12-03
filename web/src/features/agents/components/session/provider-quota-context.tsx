@@ -1,7 +1,8 @@
+import { useHostServices } from "@/lib/host-context";
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { apiClient, type ProviderLimitsResponse } from "@/features/agents/lib/api-client"
-import { useAppStore } from "@/lib/store"
+import { apiClient as defaultApiClient, type ProviderLimitsResponse } from "@/features/agents/lib/api-client"
+import { useAppStore as defaultUseAppStore } from "@/lib/store"
 import { machineScopedKey } from "@/lib/machines"
 
 type ProviderQuotaContextValue = {
@@ -28,7 +29,7 @@ export type ProviderQuotaHistoryPoint = {
 type CachedQuotas = {
   history: ProviderQuotaHistoryPoint[]
   savedAt: number
-  value: Awaited<ReturnType<typeof apiClient.providerAccounts.limits>>
+  value: Awaited<ReturnType<typeof defaultApiClient.providerAccounts.limits>>
   version: 1
 }
 
@@ -62,6 +63,9 @@ function writeCachedQuotas(machineId: string, value: CachedQuotas["value"]): Cac
 }
 
 export function ProviderQuotaProvider({ children }: { children: ReactNode }) {
+  const host = useHostServices();
+  const apiClient = host?.apiClient ?? defaultApiClient;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const machineId = useAppStore((state) => state.activeMachineId) ?? "default"
   const cached = useMemo(() => readCachedQuotas(machineId), [machineId])
   const quotas = useQuery({

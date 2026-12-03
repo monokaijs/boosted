@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { TaskMarkdown } from "./task-markdown";
 import { useAuiState } from "@assistant-ui/react";
 import type { MessageAttachment } from "@/lib/types";
@@ -13,7 +14,7 @@ function artifactLink(path: string, label: string) {
   return `[${title}](<${encodeURI(path).replace(/>/g, "%3E")}>)`;
 }
 
-export function CodexMessageContent({ content, user = false, attachments = [] }: { content: string; user?: boolean; attachments?: MessageAttachment[] }) {
+export const CodexMessageContent = memo(function CodexMessageContent({ content, user = false, attachments = [] }: { content: string; user?: boolean; attachments?: MessageAttachment[] }) {
   return <div className="space-y-2">{parseCodexMessage(content).map((part, index) => {
     switch (part.type) {
       case "text": return user
@@ -26,6 +27,7 @@ export function CodexMessageContent({ content, user = false, attachments = [] }:
       </div>)}</div>;
       case "plan": return <section key={index} className="rounded-md border border-border p-3"><div className="mb-2 text-xs font-medium text-muted-foreground">Proposed plan</div><Markdown text={part.text} /></section>;
       case "notice": return <div key={index} className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground"><div className="mb-1 font-medium">Turn interrupted</div><p className="whitespace-pre-wrap break-words">{part.text}</p></div>;
+      case "browser-complete": return <p key={index} className="text-xs text-muted-foreground">{part.title}</p>;
       case "review": return <section key={index} className="rounded-md border border-border bg-secondary/20 p-3">
         <div className="mb-2 flex items-start gap-2"><span className="text-sm font-medium">{part.title}</span>{part.priority !== undefined && !part.title.includes(`[P${part.priority}]`) && <span className="rounded border border-border px-1 text-[10px] text-muted-foreground">P{part.priority}</span>}</div>
         <Markdown text={part.body} />
@@ -38,7 +40,7 @@ export function CodexMessageContent({ content, user = false, attachments = [] }:
       </details>;
     }
   })}{attachments.length > 0 && <div aria-label="Message attachments" className="flex flex-wrap gap-2">{attachments.map((attachment, index) => <WorkspaceAttachment key={index} attachment={attachment} />)}</div>}</div>;
-}
+});
 
 export function CodexMessageText() {
   const content = useAuiState((state) => state.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n\n"));

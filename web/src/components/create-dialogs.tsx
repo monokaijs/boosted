@@ -1,3 +1,4 @@
+import { useHostServices, dispatchWindowEvent } from "@/lib/host-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, Bold, ChevronRight, Code2, Eye, Folder, FolderOpen, GitBranch, HardDrive, Italic, Link, List, ListOrdered, LoaderCircle, Paperclip, Pencil, RefreshCw, Settings2, UserPlus, X } from "lucide-react";
@@ -7,8 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
-import { api } from "@/lib/api";
-import { useAppStore } from "@/lib/store";
+import { api as defaultApi } from "@/lib/api";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import type { CodexAccessOption, FolderBrowseEntry, Task, TaskAttachment } from "@/lib/types";
 
 function folderBreadcrumbs(path: string) {
@@ -26,6 +27,10 @@ function folderBreadcrumbs(path: string) {
 }
 
 export function NewTaskDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
+  const dispatch = host?.dispatch ?? dispatchWindowEvent;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [mode, setMode] = useState<"write" | "preview">("write");
@@ -69,7 +74,7 @@ export function NewTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       selectTask(task);
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
       clear(); onOpenChange(false);
-      window.dispatchEvent(new CustomEvent("boosted:open-panel", { detail: "task" }));
+      dispatch(new CustomEvent("boosted:open-panel", { detail: "task" }));
     },
   });
 
@@ -136,6 +141,9 @@ export function NewTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCha
 }
 
 export function OpenProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const [folderPath, setFolderPath] = useState<string>();
   const [location, setLocation] = useState("");
   const [selected, setSelected] = useState<FolderBrowseEntry>();
@@ -225,6 +233,8 @@ export function OpenProjectDialog({ open, onOpenChange }: { open: boolean; onOpe
 }
 
 export function UsersDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const queryClient = useQueryClient();
@@ -249,6 +259,9 @@ export function UsersDialog({ open, onOpenChange }: { open: boolean; onOpenChang
 }
 
 export function ForcePasswordDialog() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const user = useAppStore((state) => state.user);
   const setUser = useAppStore((state) => state.setUser);
   const [currentPassword, setCurrentPassword] = useState("");

@@ -1,3 +1,4 @@
+import { useHostServices } from "@/lib/host-context";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChartNoAxesCombined, Bell, Code2, ExternalLink, GitBranch, Globe2, LoaderCircle, ChevronRight, Palette, Pencil, Plug, Plus, RefreshCw, Search, Server, Settings2, Shield, Trash2, UserPlus, Users, X } from "lucide-react";
@@ -7,10 +8,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { api } from "@/lib/api";
+import { api as defaultApi } from "@/lib/api";
 import { defaultNotificationSettings, notificationEventDefinitions, notificationPermission, readNotificationSettings, requestNotificationPermission, showTestNotification, writeNotificationSettings, type PwaNotificationSettings } from "@/lib/notifications";
 import { useMachineStore } from "@/lib/machines";
-import { useAppStore } from "@/lib/store";
+import { useAppStore as defaultUseAppStore } from "@/lib/store";
 import { useThemeStore, type ThemePreference } from "@/lib/theme";
 import { isTauriRuntime } from "@/lib/runtime";
 import { refreshWebApp } from "@/lib/web-update";
@@ -65,6 +66,9 @@ function AppearanceSettings() {
 }
 
 function GlobalWebSettings() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const user = useAppStore((state) => state.user);
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["global-settings"], queryFn: api.globalSettings });
@@ -111,6 +115,9 @@ function GlobalWebSettings() {
 }
 
 export function ProjectSettingsContent() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const project = projects.data?.find((entry) => entry.id === projectId);
@@ -125,11 +132,15 @@ export function ProjectSettingsContent() {
 }
 
 export function ProjectIntegrationsContent() {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   return projectId ? <div className="settings-content"><IntegrationsSettings key={projectId} embedded /></div> : <div className="settings-content"><p className="settings-empty">Open a project to manage its integrations.</p></div>;
 }
 
 function NotificationSettings() {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const machineId = useAppStore((state) => state.activeMachineId);
   const [settings, setSettings] = useState<PwaNotificationSettings>({ ...defaultNotificationSettings, events: [...defaultNotificationSettings.events] });
   const [permission, setPermission] = useState(notificationPermission);
@@ -208,6 +219,8 @@ function NotificationSettings() {
 }
 
 export function ApplicationSettings() {
+  const host = useHostServices();
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const update = useAppUpdateState();
   const [refreshingUi, setRefreshingUi] = useState(false);
   const [uiUpdateError, setUiUpdateError] = useState<string>();
@@ -328,6 +341,9 @@ function DiscoveryTargetOption({ target, selected, onToggle }: { target: Discove
 }
 
 export function IntegrationsSettings({ embedded = false }: { embedded?: boolean } = {}) {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const projectId = useAppStore((state) => state.selectedProjectId);
   const queryClient = useQueryClient();
   const [installing, setInstalling] = useState<Integration["provider"]>();
@@ -685,6 +701,9 @@ export function IntegrationsSettings({ embedded = false }: { embedded?: boolean 
 }
 
 function TeamSettings() {
+  const host = useHostServices();
+  const api = host?.api ?? defaultApi;
+  const useAppStore = host?.useAppStore ?? defaultUseAppStore;
   const user = useAppStore((state) => state.user);
   const queryClient = useQueryClient();
   const [username, setUsername] = useState("");
