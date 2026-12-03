@@ -1,6 +1,6 @@
 {
   "name": "boosted-cli",
-  "version": "1.8.2",
+  "version": "1.9.0",
   "description": "Run the Boosted local-first coding workspace from the command line",
   "license": "MIT",
   "repository": {
