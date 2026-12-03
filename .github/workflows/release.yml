@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       versioning:
-        description: Version increment for this release
+        description: Version increment, or restart the current empty draft from its tag
         required: true
         default: patch
         type: choice
@@ -12,6 +12,7 @@ on:
           - patch
           - minor
           - major
+          - resume-draft
 
 permissions:
   contents: write
@@ -95,8 +96,20 @@ jobs:
         id: version
         env:
           VERSIONING: ${{ inputs.versioning }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(node .github/scripts/bump-version.mjs "$VERSIONING")"
+          if [[ "$VERSIONING" == resume-draft ]]; then
+            version="$(node -p 'require("./package.json").version')"
+            tag="v$version"
+            git merge-base --is-ancestor "refs/tags/$tag^{commit}" HEAD
+            if [[ "$(git show "refs/tags/$tag:package.json" | jq -r .version)" != "$version" ||
+                  "$(gh release view "$tag" --json isDraft,assets --jq '.isDraft and (.assets | length == 0)')" != true ]]; then
+              echo "Recovery requires an empty release draft for the current version."
+              exit 1
+            fi
+          else
+            version="$(node .github/scripts/bump-version.mjs "$VERSIONING")"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           git diff --check
@@ -106,6 +119,7 @@ jobs:
         run: node --test test/release-publish.test.mjs test/macos-artifacts.test.mjs
 
       - name: Ensure the tag is unused
+        if: inputs.versioning != 'resume-draft'
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -120,11 +134,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EXPECTED_SHA: ${{ github.sha }}
           TAG: ${{ steps.version.outputs.tag }}
+          VERSIONING: ${{ inputs.versioning }}
         run: |
           git fetch origin "$DEFAULT_BRANCH" --tags
           if [[ "$(git rev-parse "origin/$DEFAULT_BRANCH")" != "$EXPECTED_SHA" ]]; then
             echo "$DEFAULT_BRANCH changed during release preparation. Run the workflow again." >&2
             exit 1
+          fi
+
+          if [[ "$VERSIONING" == resume-draft ]]; then
+            echo "sha=$(git rev-parse "refs/tags/$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           cargo metadata --locked --format-version 1 --no-deps > /dev/null
@@ -138,6 +158,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Create draft release
+        if: inputs.versioning != 'resume-draft'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -470,13 +491,13 @@ jobs:
             asset: windows-x86_64.exe
             cache_key: headless-windows-x86_64
           - name: macOS Apple Silicon
-            os: macos-14
+            os: macos-26
             target: aarch64-apple-darwin
             executable: target/aarch64-apple-darwin/release/boosted-server
             asset: darwin-aarch64
             cache_key: headless-macos-aarch64
           - name: macOS Intel
-            os: macos-14
+            os: macos-26
             target: x86_64-apple-darwin
             executable: target/x86_64-apple-darwin/release/boosted-server
             asset: darwin-x86_64
